@@ -1,5 +1,7 @@
 # 安装：放到任意可加载 skill 的 Agent
 
+**中文** · [English](en/install.md)
+
 本 skill 遵循 **Agent Skills 约定**：一个目录 + 一份 `SKILL.md`，宿主启动时扫描它的 skills 根目录。所以安装动作只有一步——把 `skills/understand-anything/` 整个搬过去，不要拆开。
 
 ```

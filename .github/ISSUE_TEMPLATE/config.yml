@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Installation and usage docs
+    url: https://github.com/code-of-Crack/Understand-Anything-Skill/blob/main/docs/README.md
+    about: Install for any agent, run the pipeline, use the viewer, read the architecture notes.
+  - name: Security policy
+    url: https://github.com/code-of-Crack/Understand-Anything-Skill/blob/main/SECURITY.md
+    about: Please report vulnerabilities privately, not as public issues.
+  - name: Questions and ideas
+    url: https://github.com/code-of-Crack/Understand-Anything-Skill/discussions
+    about: Ask questions or share graphs you built.

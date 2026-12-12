@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest a capability, a view improvement, or a new integration.
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that is currently hard or impossible?
+      placeholder: I want to see which files a class is instantiated in, without opening each file.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it behave? If it touches the viewer, describe the interaction.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Pipeline (scan / extract / assemble / validate)
+        - Relations (calls / inherits / implements)
+        - Query CLI
+        - Structural view
+        - Domain view
+        - Knowledge view
+        - Search / filters / impact / paths
+        - Docs / install
+        - Agent integration
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked the docs and existing issues first.
+          required: true
+        - label: I can help test this.

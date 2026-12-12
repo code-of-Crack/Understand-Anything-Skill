@@ -1,5 +1,7 @@
 # dashboard.html 使用教程
 
+**中文** · [English](en/dashboard.md)
+
 `render` 生成的 `dashboard.html` 是**单个离线文件**：图数据、源码片段、主题、中英文案全部内嵌，双击就能开，不需要服务器、不联网、不上传任何代码。
 
 ![结构图](../skills/understand-anything/demo/preview/deerflow-structural.png)

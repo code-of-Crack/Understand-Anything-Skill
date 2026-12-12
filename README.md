@@ -1,5 +1,12 @@
 # Understand Anything Skill
 
+**中文** · [English](README.en.md)
+
+[![CI](https://github.com/code-of-Crack/Understand-Anything-Skill/actions/workflows/ci.yml/badge.svg)](https://github.com/code-of-Crack/Understand-Anything-Skill/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](docs/install.md)
+[![Dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](docs/architecture.md)
+
 > 把任意代码库变成**可交互的三维知识星云**：节点 = 文件 / 函数 / 类 / 配置 / 服务，边 = `contains` / `imports` / `calls`。
 > 零依赖 Python 流水线 + 离线单文件查看器；AI 先读图、再读源码，把「翻目录猜结构」的 token 省下来。
 
@@ -14,15 +21,26 @@
 | [安装：任意可加载 skill 的 Agent](docs/install.md) | Claude Code / DeepSeek Harness / Cursor / Copilot / Gemini CLI / Codex / Windsurf / Cline；验证、升级、卸载 |
 | [使用：从源码到知识图](docs/usage.md) | 五步流水线、`semantic.json` 契约、`query` 八个子命令、产物与排错 |
 | [dashboard.html 使用教程](docs/dashboard.md) | 三视图操作、搜索、筛选、路径、导出、导览、快捷键、深链、移动端 |
+| [架构说明](docs/architecture.md) | 流水线契约、查看器内部结构、测试策略、扩展点 |
+
+英文文档见 [`README.en.md`](README.en.md) 与 [`docs/en/`](docs/en/README.md)，两份内容保持同步。
 
 ## 仓库布局
 
 ```
 .
-├── README.md                 # 本文件
+├── README.md / README.en.md  # 中文 / English readme
 ├── LICENSE
-├── .gitignore / .gitattributes
-├── docs/                     # 安装 / 使用 / 查看器教程
+├── CONTRIBUTING.md           # 贡献指南（中英双语）
+├── CODE_OF_CONDUCT.md        # 行为准则
+├── SECURITY.md               # 安全策略与威胁模型
+├── SUPPORT.md                # 提问与支持
+├── CHANGELOG.md              # 版本记录
+├── .editorconfig / .gitignore / .gitattributes
+├── .github/                  # CI、Issue / PR 模板、CODEOWNERS
+├── Makefile                  # make check / test / render（Windows 可直接用 python scripts/check.py）
+├── scripts/                  # 仓库级自检：check.py、check_links.py
+├── docs/                     # 安装 / 使用 / 查看器 / 架构，含 docs/en/
 └── skills/
     └── understand-anything/  # ← Skill 本体，整目录可拷进 Agent 的 skills 目录
         ├── SKILL.md
@@ -113,11 +131,21 @@ python skills/understand-anything/scripts/ua.py render <一个大项目> \
 
 ```
 .
+├── .github/
+│   ├── workflows/ci.yml      # Python 3.9/3.12 × Ubuntu/Windows 矩阵 + 文档链接检查
+│   ├── ISSUE_TEMPLATE/       # bug / feature 表单
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   └── CODEOWNERS
+├── scripts/
+│   ├── check.py              # 一键自检：模板一致性 + 流水线 + 查看器逻辑
+│   └── check_links.py        # Markdown 相对链接检查
 ├── docs/
 │   ├── README.md            # 文档索引
 │   ├── install.md           # 安装（任意 Agent）
 │   ├── usage.md             # 流水线与 query
-│   └── dashboard.md         # 查看器教程
+│   ├── dashboard.md         # 查看器教程
+│   ├── architecture.md      # 架构与扩展点
+│   └── en/                  # 英文版
 └── skills/
     └── understand-anything/
         ├── SKILL.md                 # 给 Agent 的完整操作手册（契约 / 流水线 / 渲染 / 测试）
@@ -140,6 +168,9 @@ python skills/understand-anything/scripts/ua.py render <一个大项目> \
 ## 测试
 
 ```bash
+python scripts/check.py                                           # 一键：模板 + 流水线 + 查看器
+python scripts/check_links.py                                     # 文档相对链接
+# 或分开跑
 python skills/understand-anything/tests/test_pipeline.py          # 流水线 7 用例
 node   skills/understand-anything/tests/test_viewer.mjs           # 查看器逻辑
 python skills/understand-anything/scripts/build_viewer.py --check # 模板与分片是否一致
@@ -150,12 +181,26 @@ node skills/understand-anything/tests/lod_check.mjs               # 大图 demo 
 node skills/understand-anything/tests/sphere_physics_check.mjs
 ```
 
+CI 在 Ubuntu / Windows × Python 3.9 / 3.12 上跑前两步，并独立检查文档链接。
+
 ## 性能参考
 
 | 规模 | 结构图单帧 | 知识图单帧 | 领域图单帧 |
 |---|---|---|---|
 | 205 节点 / 457 边 | 2ms | 2ms | <1ms |
 | 8854 节点 / 34255 边 | 27–40ms（关系边默认隐藏） | 36–46ms | 4ms |
+
+## 参与贡献
+
+| 想做什么 | 看这里 |
+|---|---|
+| 报告 bug / 提需求 | 用 [Issue 模板](.github/ISSUE_TEMPLATE/bug_report.yml)，附上环境与 `query stats` 前两行 |
+| 提 PR | [CONTRIBUTING.md](CONTRIBUTING.md)：环境、约定、`python scripts/check.py`、提交信息规范 |
+| 讨论用法与想法 | [GitHub Discussions](https://github.com/code-of-Crack/Understand-Anything-Skill/discussions) |
+| 报告安全问题 | [SECURITY.md](SECURITY.md)（走私密渠道，别开公开 Issue） |
+| 提问前先自查 | [SUPPORT.md](SUPPORT.md) 与 `docs/` |
+
+改动涉及查看器时，请一并附上前后截图；文档改动需要中英两份同步。
 
 ## 许可
 
