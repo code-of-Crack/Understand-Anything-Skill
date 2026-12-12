@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Python imports**: bare package names (`from models import Classes`) resolve to `models/__init__.py` instead of being dropped; relative imports (`from .x`, `from .. import y`) resolve by package level; re-exports in `__init__.py` are followed to the defining module, so `dao/classes_dao.py` now links to `models/classes.py` and call edges reach the real class. Imports inside `if TYPE_CHECKING` / `try` blocks are scanned via `ast`.
+- **C/C++ includes**: `#include "util.h"` resolves after stripping the header extension.
+- **Go packages**: `import "module/pkg/dir"` resolves to every `.go` file in that package directory.
+- **JS/TS specifiers**: `?raw` / `#hash` suffixes no longer prevent resolution.
+
 ## [4.0.0] - 2026-12-12
 
 First public release as an agent skill.

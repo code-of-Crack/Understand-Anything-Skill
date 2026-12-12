@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -643,6 +644,10 @@ def resolve_spec(spec: str, src_rel: str, rel_set: set, suffix_map: dict):
     spec = spec.strip()
     if not spec:
         return None
+    # Vite/webpack 的 ?raw / #hash 后缀不是文件路径的一部分
+    spec = spec.split("?")[0].split("#")[0]
+    if not spec:
+        return None
     if spec.startswith("."):
         base_parts = src_rel.split("/")[:-1]
         for part in spec.split("/"):
@@ -658,6 +663,8 @@ def resolve_spec(spec: str, src_rel: str, rel_set: set, suffix_map: dict):
             joined, joined + ".ts", joined + ".tsx", joined + ".js", joined + ".jsx",
             joined + ".mjs", joined + ".cjs", joined + ".vue", joined + ".svelte",
             joined + ".py", joined + ".go", joined + ".rs", joined + ".rb",
+            joined + ".h", joined + ".hpp", joined + ".hh", joined + ".hxx",
+            joined + ".c", joined + ".cc", joined + ".cpp",
             joined + "/index.ts", joined + "/index.tsx", joined + "/index.js",
             joined + "/index.jsx", joined + "/__init__.py", joined + "/mod.rs",
         ):
@@ -668,13 +675,229 @@ def resolve_spec(spec: str, src_rel: str, rel_set: set, suffix_map: dict):
     hit = suffix_map.get(needle)
     if hit:
         return hit
-    # 逐段去除包名前缀再试（com.example.Foo → Foo）
+    # 逐段去除包名前缀再试（com.example.Foo → Foo），并补包目录候选：
+    # 裸包名 models 要能命中 models/__init__.py；前端别名目录命中 index / mod。
     parts = needle.split("/")
-    for idx in range(1, len(parts)):
-        hit = suffix_map.get("/".join(parts[idx:]))
-        if hit:
-            return hit
+    for idx in range(len(parts)):
+        stem = "/".join(parts[idx:])
+        for candidate in (stem, stem + "/__init__", stem + "/index", stem + "/mod"):
+            hit = suffix_map.get(candidate)
+            if hit:
+                return hit
     return None
+
+
+# C/C++ 的 #include 带扩展名，而 suffix_map 的键是不带扩展名的路径
+_SOURCE_EXTS = (".h", ".hpp", ".hh", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".inl", ".m", ".mm")
+
+
+def strip_source_ext(spec: str) -> str:
+    low = spec.lower()
+    for ext in _SOURCE_EXTS:
+        if low.endswith(ext):
+            return spec[: -len(ext)]
+    return spec
+
+
+def build_dir_index(rel_paths) -> dict:
+    """目录后缀 → 目录内文件，用于 Go 这种「import 的是包目录」的语言。"""
+    index = {}
+    for rel in rel_paths:
+        dirs = rel.split("/")[:-1]
+        for idx in range(len(dirs)):
+            index.setdefault("/".join(dirs[idx:]), []).append(rel)
+    return {key: sorted(files) for key, files in index.items()}
+
+
+def resolve_go_spec(spec: str, dir_index: dict, cap: int = 12) -> list:
+    """Go import 是包级路径：映射到目录内所有 .go 文件（有上限，避免大包炸边数）。"""
+    needle = spec.strip().strip('"').replace("\\", "/").strip("/")
+    parts = [part for part in needle.split("/") if part]
+    for idx in range(len(parts)):
+        files = dir_index.get("/".join(parts[idx:]))
+        if files:
+            picked = [rel for rel in files if rel.endswith(".go")][:cap]
+            if picked:
+                return picked
+    return []
+
+
+class PythonImportResolver:
+    """把 Python 的 import 语义映射到项目内文件。
+
+    比 resolve_spec 多做的三件事（都是实际踩过的坑）：
+    - 裸包名 ``models`` 命中 ``models/__init__.py``（build_resolver 只收录文件，不收目录）
+    - ``from .x import y`` / ``from .. import z`` 按包层级解析（旧实现把 ``.x`` 当目录名）
+    - ``from models import Classes`` 顺着 ``models/__init__.py`` 的 re-export 追到
+      ``models/classes.py``，否则调用关系只能看到 ``__init__.py``
+    """
+
+    MAX_REEXPORT_DEPTH = 3
+
+    def __init__(self, root: Path, rel_set: set, suffix_map: dict):
+        self.root = root
+        self.rel_set = rel_set
+        self.suffix_map = suffix_map
+        self._parsed: dict = {}
+        self._module_cache: dict = {}
+
+    # -- AST 缓存 --------------------------------------------------------
+    def parsed_ok(self, rel: str) -> bool:
+        """Python 2 等无法 parse 的文件返回 False，调用方回退到正则解析。"""
+        return self._parse(rel)["ok"]
+
+    def _parse(self, rel: str) -> dict:
+        cached = self._parsed.get(rel)
+        if cached is not None:
+            return cached
+        data = {"imports": [], "defs": set(), "ok": False}
+        try:
+            tree = ast.parse(read_text(self.root / rel))
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            self._parsed[rel] = data
+            return data
+        data["ok"] = True
+        # import 要连 if TYPE_CHECKING / try-except 里的可选依赖一起收（ast.walk）
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    data["imports"].append({
+                        "kind": "import",
+                        "module": alias.name,
+                        "level": 0,
+                        "names": [(alias.name, alias.asname)],
+                    })
+            elif isinstance(node, ast.ImportFrom):
+                data["imports"].append({
+                    "kind": "from",
+                    "module": node.module or "",
+                    "level": node.level or 0,
+                    "names": [(alias.name, alias.asname) for alias in node.names],
+                })
+        # 顶层定义才是 re-export 判断依据，函数体里的赋值不算
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                data["defs"].add(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        data["defs"].add(target.id)
+        self._parsed[rel] = data
+        return data
+
+    # -- 模块 → 文件 -----------------------------------------------------
+    def _file_for_path(self, segs: list):
+        joined = "/".join(segs)
+        for candidate in (joined + ".py", joined + "/__init__.py"):
+            if candidate in self.rel_set:
+                return candidate
+        return None
+
+    def _resolve_module(self, module: str, level: int, src_rel: str):
+        key = (module, level, src_rel)
+        if key in self._module_cache:
+            return self._module_cache[key]
+        segs = [part for part in (module or "").split(".") if part]
+        if level:
+            base = src_rel.split("/")[:-1]
+            drop = level - 1
+            if drop > 0:
+                base = base[: max(0, len(base) - drop)]
+            segs = base + segs
+            hit = self._file_for_path(segs)
+            if hit is None and not module:
+                hit = self._file_for_path(base)
+        else:
+            hit = self._file_for_path(segs)
+            for idx in range(1, len(segs)):
+                if hit:
+                    break
+                hit = self._file_for_path(segs[idx:])
+            if hit is None:
+                needle = "/".join(segs)
+                hit = self.suffix_map.get(needle) if needle else None
+                if hit is None and needle:
+                    hit = self.suffix_map.get(needle + "/__init__")
+        self._module_cache[key] = hit
+        return hit
+
+    @staticmethod
+    def _package_dir(module: str, level: int, src_rel: str, resolved) -> str:
+        if resolved:
+            if resolved.endswith("/__init__.py"):
+                return resolved[: -len("/__init__.py")]
+            return resolved.rsplit("/", 1)[0]
+        segs = [part for part in (module or "").split(".") if part]
+        if level:
+            base = src_rel.split("/")[:-1]
+            drop = level - 1
+            if drop > 0:
+                base = base[: max(0, len(base) - drop)]
+            segs = base + segs
+        return "/".join(segs)
+
+    def _submodule(self, pkg_dir: str, name: str):
+        joined = f"{pkg_dir}/{name}" if pkg_dir else name
+        for candidate in (joined + ".py", joined + "/__init__.py"):
+            if candidate in self.rel_set:
+                return candidate
+        return None
+
+    # -- re-export 追踪 ---------------------------------------------------
+    def _reexports(self, rel: str, name: str, depth: int = 0, seen=None) -> list:
+        if depth > self.MAX_REEXPORT_DEPTH:
+            return []
+        seen = seen if seen is not None else set()
+        token = (rel, name)
+        if token in seen:
+            return []
+        seen.add(token)
+        data = self._parse(rel)
+        if name in data["defs"]:
+            return []
+        found = []
+        for imp in data["imports"]:
+            if imp["kind"] != "from":
+                continue
+            for original, asname in imp["names"]:
+                if original == "*" or (asname or original) != name:
+                    continue
+                target = self._resolve_module(imp["module"], imp["level"], rel)
+                if target:
+                    found.append(target)
+                    found.extend(self._reexports(target, original, depth + 1, seen))
+        return found
+
+    # -- 对外入口 ---------------------------------------------------------
+    def resolve_file(self, src_rel: str) -> list:
+        data = self._parse(src_rel)
+        if not data["ok"]:
+            return []
+        targets = []
+
+        def add(rel):
+            if rel and rel != src_rel and rel not in targets:
+                targets.append(rel)
+
+        for imp in data["imports"]:
+            if imp["kind"] == "import":
+                for module, _asname in imp["names"]:
+                    add(self._resolve_module(module, 0, src_rel))
+                continue
+            resolved = self._resolve_module(imp["module"], imp["level"], src_rel)
+            add(resolved)
+            pkg_dir = self._package_dir(imp["module"], imp["level"], src_rel, resolved)
+            for name, _asname in imp["names"]:
+                if name == "*":
+                    continue
+                submodule = self._submodule(pkg_dir, name)
+                if submodule:
+                    add(submodule)
+                    continue
+                if resolved:
+                    for target in self._reexports(resolved, name):
+                        add(target)
+        return targets
 
 
 # --------------------------------------------------------------------------
@@ -750,17 +973,30 @@ def cmd_scan(args) -> int:
     rel_paths = [entry["path"] for entry in entries]
     rel_set = set(rel_paths)
     suffix_map = build_resolver(rel_paths)
+    dir_index = build_dir_index(rel_paths)
+    py_resolver = PythonImportResolver(root, rel_set, suffix_map)
     import_map = {}
     for entry in entries:
         try:
             text = read_text(root / entry["path"])
         except OSError:
             text = ""
+        language = entry["language"]
         resolved = []
-        for spec in extract_import_specs(text, entry["language"]):
-            target = resolve_spec(spec, entry["path"], rel_set, suffix_map)
-            if target and target != entry["path"] and target not in resolved:
-                resolved.append(target)
+        if language == "python" and py_resolver.parsed_ok(entry["path"]):
+            resolved = py_resolver.resolve_file(entry["path"])
+        else:
+            for spec in extract_import_specs(text, language):
+                if language in {"c", "cpp"}:
+                    spec = strip_source_ext(spec)
+                if language == "go":
+                    for target in resolve_go_spec(spec, dir_index):
+                        if target != entry["path"] and target not in resolved:
+                            resolved.append(target)
+                    continue
+                target = resolve_spec(spec, entry["path"], rel_set, suffix_map)
+                if target and target != entry["path"] and target not in resolved:
+                    resolved.append(target)
         import_map[entry["path"]] = resolved
     languages = sorted({entry["language"] for entry in entries} - {"unknown"})
     frameworks = detect_frameworks(root, [root / entry["path"] for entry in entries])

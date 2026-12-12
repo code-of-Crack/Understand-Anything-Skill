@@ -291,5 +291,51 @@ class PipelineTest(unittest.TestCase):
         self.assertGreaterEqual(scan["stats"]["filteredByIgnore"], 1)
 
 
+    def test_python_package_imports(self) -> None:
+        """包导入 / 相对导入 / __init__.py re-export 必须落到真实文件。"""
+        # fixture 里的 from .util import slugify 也应被解析
+        result = run("scan", str(self.project))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pkg/util.py", self.load("intermediate", "scan-result.json")["importMap"]["pkg/core.py"])
+
+        svc = self.project / "svc"
+        svc.mkdir()
+        (svc / "__init__.py").write_text("from svc.classes import Classes\n", encoding="utf-8")
+        (svc / "classes.py").write_text("class Classes:\n    pass\n", encoding="utf-8")
+        (svc / "students.py").write_text("from .classes import Classes\n", encoding="utf-8")
+        (svc / "dao.py").write_text(
+            "from svc import Classes\nfrom svc import students\nfrom . import students as s2\n",
+            encoding="utf-8",
+        )
+        (self.project / "entry.py").write_text("import svc.dao\n", encoding="utf-8")
+        result = run("scan", str(self.project))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        imports = self.load("intermediate", "scan-result.json")["importMap"]
+        self.assertIn("svc/__init__.py", imports["svc/dao.py"])
+        self.assertIn("svc/classes.py", imports["svc/dao.py"], "re-export 未追踪")
+        self.assertIn("svc/students.py", imports["svc/dao.py"])
+        self.assertIn("svc/classes.py", imports["svc/students.py"], "相对导入未解析")
+        self.assertIn("svc/dao.py", imports["entry.py"], "裸包 import 未解析")
+
+    def test_c_include_and_go_package(self) -> None:
+        """C include 带扩展名、Go import 指向包目录，都要能解析。"""
+        native = self.project / "native"
+        native.mkdir()
+        (native / "util.h").write_text("#pragma once\n", encoding="utf-8")
+        (native / "main.c").write_text('#include "util.h"\n', encoding="utf-8")
+        (native / "app").mkdir()
+        (native / "app" / "entry.c").write_text('#include "../util.h"\n', encoding="utf-8")
+        (self.project / "internal" / "greet" / "api.go").write_text("package greet\n", encoding="utf-8")
+        (self.project / "main.go").write_text(
+            'package main\n\nimport "ua-demo/internal/greet"\n', encoding="utf-8"
+        )
+        result = run("scan", str(self.project))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        imports = self.load("intermediate", "scan-result.json")["importMap"]
+        self.assertIn("native/util.h", imports["native/main.c"])
+        self.assertIn("native/util.h", imports["native/app/entry.c"])
+        self.assertIn("internal/greet/api.go", imports["main.go"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
