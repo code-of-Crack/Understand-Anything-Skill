@@ -1,0 +1,132 @@
+{
+  "projectRoot": "C:\\Users\\Windows\\Desktop\\skill_generator\\understand-anything\\tests\\fixtures\\demo",
+  "project": {
+    "name": "ua-demo",
+    "description": "流水线验证用的小型多语言仓库",
+    "languages": [
+      "go",
+      "json",
+      "markdown",
+      "python",
+      "typescript"
+    ],
+    "frameworks": [
+      "React",
+      "Vite"
+    ]
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "language": "markdown",
+      "fileCategory": "docs",
+      "nodeType": "document",
+      "sizeLines": 10,
+      "sizeBytes": 194
+    },
+    {
+      "path": "main.go",
+      "language": "go",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 12,
+      "sizeBytes": 110
+    },
+    {
+      "path": "package.json",
+      "language": "json",
+      "fileCategory": "config",
+      "nodeType": "config",
+      "sizeLines": 13,
+      "sizeBytes": 226
+    },
+    {
+      "path": "internal/greet/greet.go",
+      "language": "go",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 6,
+      "sizeBytes": 74
+    },
+    {
+      "path": "pkg/core.py",
+      "language": "python",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 14,
+      "sizeBytes": 247
+    },
+    {
+      "path": "pkg/util.py",
+      "language": "python",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 3,
+      "sizeBytes": 83
+    },
+    {
+      "path": "src/app.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 15,
+      "sizeBytes": 318
+    },
+    {
+      "path": "src/index.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 9,
+      "sizeBytes": 171
+    },
+    {
+      "path": "src/utils.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 8,
+      "sizeBytes": 173
+    }
+  ],
+  "importMap": {
+    "README.md": [],
+    "main.go": [
+      "internal/greet/greet.go"
+    ],
+    "package.json": [],
+    "internal/greet/greet.go": [],
+    "pkg/core.py": [],
+    "pkg/util.py": [],
+    "src/app.ts": [
+      "src/utils.ts"
+    ],
+    "src/index.ts": [
+      "src/app.ts",
+      "src/utils.ts"
+    ],
+    "src/utils.ts": []
+  },
+  "batches": [
+    {
+      "index": 1,
+      "files": [
+        "README.md",
+        "main.go",
+        "package.json",
+        "src/app.ts",
+        "src/index.ts",
+        "src/utils.ts",
+        "pkg/core.py",
+        "pkg/util.py",
+        "internal/greet/greet.go"
+      ],
+      "totalLines": 90
+    }
+  ],
+  "stats": {
+    "totalFiles": 9,
+    "filteredByIgnore": 0,
+    "complexity": "small"
+  }
+}

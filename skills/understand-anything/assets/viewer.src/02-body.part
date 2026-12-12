@@ -1,0 +1,82 @@
+<body data-view="structural" data-mtab="graph">
+<div id="noise"></div>
+
+<div id="app">
+  <header id="topbar">
+    <div class="tb-left">
+      <h1 id="projName">Understand Anything</h1>
+      <div class="vsep"></div>
+      <div class="seg" id="personaSeg"></div>
+      <div class="vsep"></div>
+      <div class="seg" id="viewSeg"></div>
+    </div>
+    <div class="tb-mid">
+      <button class="chip" id="diffBtn">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 8h4M9 8h4M5 4v8M11 4v8"/></svg>
+        <span id="diffLabel">差异</span>
+      </button>
+      <div class="vsep"></div>
+      <div class="seg" id="detailSeg"></div>
+      <button class="chip mini hidden" id="fnBtn">FN</button>
+      <div class="vsep"></div>
+      <div class="chips" id="legendChips"></div>
+    </div>
+    <div class="tb-right">
+      <button class="tool" id="filterBtn" title="筛选 (F)">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3h12l-4.5 5.5V13L6.5 11V8.5L2 3z"/></svg>
+        <span>筛选</span>
+      </button>
+      <button class="tool" id="exportBtn" title="导出 (E)">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2v7M5 6l3 3 3-3M3 11v2h10v-2"/></svg>
+        <span>导出</span>
+      </button>
+      <button class="tool" id="pathBtn" title="查找路径 (P)">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="3.5" cy="12" r="1.6"/><circle cx="12.5" cy="4" r="1.6"/><path d="M5 11l6-6"/><path d="M8 3.5h4.5V8"/></svg>
+        <span>路径</span>
+      </button>
+      <button class="tool" id="themeBtn" title="主题">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 0 0 11z" fill="currentColor" opacity=".45"/></svg>
+      </button>
+      <button class="tool" id="langBtn" title="语言 / Language">中</button>
+      <button class="tool" id="helpBtn" title="快捷键 (?)">?</button>
+    </div>
+  </header>
+
+  <div id="searchRow">
+    <div class="seg sm" id="searchModeSeg"></div>
+    <div id="searchWrap">
+      <svg id="searchIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+      <input id="search" type="text" autocomplete="off" spellcheck="false" placeholder="搜索节点名称、摘要或标签...">
+      <button id="searchClear" class="hidden" title="清空">×</button>
+      <div id="searchResults"></div>
+    </div>
+    <div class="sub" id="searchHint" style="white-space:nowrap"></div>
+  </div>
+
+  <div id="banners"></div>
+
+  <main id="stage">
+    <div id="canvasWrap">
+      <canvas id="scene"></canvas>
+      <div id="crumbs"></div>
+      <div id="stageHint"></div>
+      <div id="camCtl"></div>
+      <div id="sphereCtl"></div>
+      <div id="tourHud" class="hidden"></div>
+    </div>
+    <aside id="sidebar">
+      <div id="sideTabs"></div>
+      <div id="sideBody"></div>
+    </aside>
+    <button id="sideRestore" class="hidden" data-act="toggleSide" title="展开侧栏">‹</button>
+  </main>
+
+  <footer id="statusbar"></footer>
+</div>
+
+<nav id="bottomNav"></nav>
+<div id="modalRoot"></div>
+<div id="toastRoot"></div>
+<div id="codeDrawer" class="hidden"></div>
+<div id="onboard" class="hidden"></div>
+<div id="menuRoot"></div>

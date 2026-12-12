@@ -1,0 +1,324 @@
+
+/* ── §E0 统一重渲染：所有状态变化后只调这一个 ────────────────────── */
+function sync() {
+  renderTopbar();
+  renderSearch();
+  renderSideTabs();
+  $("sideBody").innerHTML = S.tab === "files" ? treeHtml() : infoTabHtml();
+  renderCrumbs();
+  renderStatus();
+  renderCamCtl();
+  renderSphereCtl();
+  renderBottomNav();
+  renderTourHud();
+  renderBanners();
+  renderMenus();
+  renderModal();
+  renderOnboard();
+  renderCode();
+}
+function renderCamCtl() {
+  const el = $("camCtl");
+  if (!el) return;
+  if (S.view === "domain") {
+    el.innerHTML =
+      '<button class="chip mini" data-act="domainZoomOut" title="' + esc(t("zoomOut")) + '">−</button>' +
+      '<button class="chip mini" data-act="domainZoomIn" title="' + esc(t("zoomIn")) + '">+</button>' +
+      '<button class="chip mini" data-act="domainCollapse" title="' + esc(t("collapseAll")) + '">⊟</button>' +
+      '<button class="chip mini" data-act="domainExpand" title="' + esc(t("expandAll")) + '">⊞</button>' +
+      '<button class="chip mini" data-act="domainReset" title="' + esc(t("domainReset")) + '">⤢</button>';
+    return;
+  }
+  const grab = S.interact !== "select";
+  el.innerHTML =
+    '<button class="chip mini' + (CAM.autoSpin ? " on" : "") + '" data-act="camSpin" title="' + esc(t("autoSpin")) + '">⟳</button>' +
+    '<button class="chip mini' + (grab ? " on" : "") + '" data-act="toggleInteract" ' +
+      'title="' + esc(t(grab ? "interactGrabHint" : "interactSelectHint")) + '" ' +
+      'style="width:auto;padding:0 9px;font-size:10.5px">' +
+      (grab ? "✋ " : "☝ ") + esc(t(grab ? "interactGrab" : "interactSelect")) + '</button>' +
+    '<button class="chip mini' + (S.clickMode === "path" ? " on" : "") + '" data-act="clickMode" ' +
+      'title="' + esc(t("clickModeHint")) + '" style="width:auto;padding:0 9px;font-size:10.5px">' +
+      esc(S.clickMode === "path" ? t("clickPath") : t("clickNormal")) + '</button>' +
+    '<button class="chip mini" data-act="camReset" title="' + esc(t("resetView")) + '">⤢</button>';
+}
+function renderTopbar() {
+  const persona = [["overview", t("overview"), t("overviewDesc")],
+    ["learn", t("learn"), t("learnDesc")], ["deep", t("deep"), t("deepDesc")]];
+  $("personaSeg").innerHTML = persona.map(([k, label, title]) =>
+    `<button data-persona="${k}" class="${S.persona === k ? "on" : ""}" title="${esc(title)}">${esc(label)}</button>`).join("");
+  const views = [["structural", t("structural")], ["domain", t("domain")], ["knowledge", t("knowledge")]];
+  $("viewSeg").innerHTML = views.map(([k, label]) =>
+    `<button data-view="${k}" class="${S.view === k ? "on" : ""}">${esc(label)}</button>`).join("");
+  const detail = [["file", t("files"), t("filesTitle")], ["class", t("classes"), t("classesTitle")]];
+  $("detailSeg").innerHTML = detail.map(([k, label, title]) =>
+    `<button data-detail="${k}" class="${S.detail === k ? "on" : ""}" title="${esc(title)}">${esc(label)}</button>`).join("");
+  $("fnBtn").classList.toggle("hidden", S.detail !== "class");
+  $("fnBtn").classList.toggle("on", S.showFn);
+  $("diffBtn").classList.toggle("on", S.diff);
+  $("diffBtn").style.display = DIFF ? "" : "none";
+  $("diffLabel").textContent = S.diff ? t("hideOverlay") : t("showOverlay");
+  const cats = [...new Set([...D.catCounts.keys()])].filter(c => D.catCounts.get(c) > 0);
+  $("legendChips").innerHTML = cats.map(cat => {
+    const group = CATEGORY_GROUPS.find(g => g.key === cat);
+    const types = group ? group.types : [...D.typeCounts.keys()].filter(x => catOf(x) === cat);
+    const total = types.filter(x => D.typeCounts.has(x)).length;
+    const hidden = types.filter(x => S.hideTypes.has(x)).length;
+    const state = hidden === 0 ? "on" : hidden >= total ? "off" : "";
+    return `<button class="chip ${state}" data-cat="${cat}" title="${esc(CATEGORY_LABEL[cat] || cat)}">
+      <i class="dot" style="background:${group ? cssv(group.color) : cssv("--n-article")};color:${group ? cssv(group.color) : cssv("--n-article")}"></i>
+      ${esc(CATEGORY_LABEL[cat] || cat)}</button>`;
+  }).join("");
+  $("projName").textContent = (GRAPH && GRAPH.project && GRAPH.project.name) || t("app");
+  $("langBtn").textContent = t("langName");
+}
+function renderSearch() {
+  $("searchModeSeg").innerHTML = [["fuzzy", t("fuzzy")], ["semantic", t("semantic")]]
+    .map(([k, label]) => `<button data-smode="${k}" class="${S.search.mode === k ? "on" : ""}">${esc(label)}</button>`).join("");
+  const input = $("search");
+  if (document.activeElement !== input) input.value = S.search.q;
+  $("searchClear").classList.toggle("hidden", !S.search.q);
+  $("searchHint").textContent = S.search.q ? (S.search.results.length + " " + t("result") + " · " + t("searchHint")) : "";
+  const box = $("searchResults");
+  if (!S.search.q) { box.classList.remove("on"); box.innerHTML = ""; return; }
+  box.classList.add("on");
+  const max = Math.min(S.search.results.length, 8);
+  if (!max) { box.innerHTML = `<div class="sr-empty">${esc(t("noResult"))}</div>`; return; }
+  box.innerHTML = S.search.results.slice(0, max).map((r, i) => {
+    const n = r.node, c = typeColor(n.type);
+    return `<button class="sr-item ${i === S.search.idx ? "active" : ""}" data-sr="${i}">
+      <div class="sr-top"><i class="dot" style="background:${c};color:${c}"></i>
+        <span class="nm">${esc(n.name || n.id)}</span>
+        <span class="pill" style="margin-left:auto">${esc(typeLabel(n.type) || n.type)}</span></div>
+      <div class="sr-meta">${esc(n.filePath || "")}${n.summary ? " · " + esc(truncate(n.summary, 70)) : ""}</div>
+      <div class="sr-bar" style="width:${clamp(r.score, 6, 100)}%"></div>
+    </button>`;
+  }).join("");
+}
+function renderSideTabs() {
+  $("sideTabs").innerHTML = [["info", t("info")], ["files", t("tree")]]
+    .map(([k, label]) => `<button data-tab="${k}" class="${S.tab === k ? "on" : ""}">${esc(label)}</button>`).join("") +
+    `<button class="side-min" data-act="toggleSide" title="${esc(t("collapseSide"))}">›</button>`;
+  document.body.dataset.side = S.side === "min" ? "min" : "open";
+  const rs = $("sideRestore");
+  if (rs) rs.classList.toggle("hidden", S.side !== "min");
+}
+function infoTabHtml() {
+  const learnMode = S.tour.active || S.persona === "learn";
+  const parts = [];
+  if (S.sel) parts.push(nodeInfoHtml(D.byId.get(S.sel)));
+  else parts.push(overviewHtml());
+  if (learnMode && !S.sel) parts.push(learnHtml());
+  return parts.join("");
+}
+function overviewHtml() {
+  const p = (GRAPH && GRAPH.project) || {};
+  const typeRows = [...D.typeCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 9);
+  const cats = [...D.catCounts.entries()].filter(([k]) => k !== "knowledge");
+  const hasComplex = COMPLEXITIES.some(c => D.complCounts.get(c) > 0);
+  const total = D.nodes.length || 1;
+  return `<div class="pane">
+    <h2>${esc(p.name || t("app"))}</h2>
+    <p class="sub">${esc(p.description || "")}</p>
+    <div class="grid4" style="margin:12px 0">
+      <div class="stat"><div class="v">${D.nodes.length}</div><div class="l">${esc(t("nodes"))}</div></div>
+      <div class="stat"><div class="v">${D.edges.length}</div><div class="l">${esc(t("edges"))}</div></div>
+      <div class="stat"><div class="v">${D.layers.length}</div><div class="l">${esc(t("layers"))}</div></div>
+      <div class="stat"><div class="v">${D.typeCounts.size}</div><div class="l">${esc(t("types"))}</div></div>
+    </div>
+    ${cats.length > 1 ? `<h3>${esc(t("fileTypes"))}</h3>${cats.map(([cat, n]) => {
+      const g = CATEGORY_GROUPS.find(x => x.key === cat);
+      const col = g ? cssv(g.color) : cssv("--n-article");
+      return `<div class="bar-row"><i class="dot" style="background:${col};color:${col}"></i>
+        <span class="nm">${esc(CATEGORY_LABEL[cat] || cat)}</span><span class="ct">${n}</span></div>`;
+    }).join("")}` : ""}
+    ${(p.languages || []).length ? `<h3>${esc(t("languages"))}</h3><div class="pills">
+      ${p.languages.map(x => `<span class="pill">${esc(x)}</span>`).join("")}</div>` : ""}
+    ${(p.frameworks || []).length ? `<h3>${esc(t("frameworks"))}</h3><div class="pills">
+      ${p.frameworks.map(x => `<span class="pill acc">${esc(x)}</span>`).join("")}</div>` : ""}
+    ${personaCfg().sym ? `<h3>${esc(t("nodeTypeDist"))}</h3>
+    ${typeRows.map(([type, n]) => {
+      const pct = Math.round(n / total * 100);
+      return `<div class="bar-row"><i class="dot" style="background:${typeColor(type)};color:${typeColor(type)}"></i>
+        <span class="nm">${esc(typeLabel(type) || type)}</span>
+        <span class="ct">${n} (${pct}%)</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${typeColor(type)}99"></div></div>`;
+    }).join("")}` : ""}
+    ${hasComplex ? `<h3>${esc(t("complexityDist"))}</h3>
+      <div class="grid4" style="grid-template-columns:1fr 1fr 1fr;gap:6px">
+      ${COMPLEXITIES.map(c => `<div class="stat" style="padding:7px 9px">
+        <div class="v" style="font-size:16px;color:${COMPLEXITY_COLOR[c].startsWith("--") ? cssv(COMPLEXITY_COLOR[c]) : COMPLEXITY_COLOR[c]}">${D.complCounts.get(c) || 0}</div>
+        <div class="l">${esc(t(c))}</div></div>`).join("")}</div>` : ""}
+    <h3>${esc(t("topNodes"))}</h3>
+    ${D.top.map((x, i) => `<div class="conn" data-node="${esc(x.id)}">
+      <span class="no" style="width:20px;height:20px;border-radius:50%;display:grid;place-items:center;
+        background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent);
+        font-size:10px;font-weight:700">${i + 1}</span>
+      <span class="nm">${esc(x.node ? x.node.name : x.id)}</span>
+      <span class="ct mono">${x.degree}</span></div>`).join("")}
+    <div class="kv" style="margin-top:10px"><span class="k">${esc(t("avgConn"))}</span><span class="v mono">${D.avg}</span></div>
+    ${p.analyzedAt ? `<div class="kv"><span class="k">${esc(t("analyzed"))}</span><span class="v">${esc(fmtDate(p.analyzedAt))}</span></div>` : ""}
+    ${D.tour.length ? `<div style="margin-top:14px"><button class="btn acc" data-act="startTour">${esc(t("startTour"))} · ${D.tour.length} ${esc(t("steps"))}</button></div>` : ""}
+  </div>`;
+}
+function learnHtml() {
+  if (!D.tour.length) {
+    return `<div class="pane"><h3>${esc(t("projectTour"))}</h3>
+      <div class="empty"><span class="big">🧭</span>${esc(t("noTour"))}<br>${esc(t("noTourHint"))}</div></div>`;
+  }
+  if (S.tour.active) {
+    const step = D.tour[S.tour.step] || D.tour[0];
+    const total = D.tour.length;
+    return `<div class="pane">
+      <div class="row" style="justify-content:space-between">
+        <h3 style="margin:0">${esc(t("tour"))} · ${S.tour.step + 1}/${total}</h3>
+        <button class="btn sm" data-act="endTour">${esc(t("exitTour"))}</button></div>
+      <div class="prog"><i style="width:${(S.tour.step + 1) / total * 100}%"></i></div>
+      <h2 style="font-size:17px">${esc(step.title)}</h2>
+      <div class="md">${mdToHtml(step.description || "")}</div>
+      ${step.nodeIds && step.nodeIds.length ? `<h3>${esc(t("tourRefs"))}</h3><div class="pills">
+        ${step.nodeIds.map(id => `<span class="pill acc" data-node="${esc(id)}" style="cursor:pointer">${esc((D.byId.get(id) || {}).name || id)}</span>`).join("")}</div>` : ""}
+      <div class="row" style="margin-top:14px;gap:6px">
+        <button class="btn" data-act="tourPrev" ${S.tour.step === 0 ? "disabled" : ""}>${esc(t("prev"))}</button>
+        ${S.tour.step === total - 1
+          ? `<button class="btn acc" data-act="endTour">${esc(t("finish"))}</button>`
+          : `<button class="btn acc" data-act="tourNext">${esc(t("next"))}</button>`}
+      </div>
+    </div>`;
+  }
+  return `<div class="pane">
+    <h3>${esc(t("projectTour"))}</h3>
+    <h2 style="font-size:18px">${D.tour.length} ${esc(t("steps"))}</h2>
+    <p class="sub">${esc(t("guidedWalkthrough"))}</p>
+    <button class="btn acc" data-act="startTour" style="margin:6px 0 12px">${esc(t("startTour"))}</button>
+    <h3>${esc(t("stepList"))}</h3>
+    ${D.tour.map((s, i) => `<div class="tourstep" data-tour="${i}">
+      <span class="no">${String(i + 1).padStart(2, "0")}</span>
+      <span style="flex:1">${esc(s.title)}</span></div>`).join("")}
+  </div>`;
+}
+function treeHtml() {
+  if (!D.tree || !D.tree.children.size)
+    return `<div class="pane"><div class="empty">${esc(t("noFilePaths"))}</div></div>`;
+  const render = (node, depth) => {
+    let out = "";
+    const kids = [...node.children.values()]
+      .sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+    for (const k of kids) {
+      const open = S.openDirs && S.openDirs.has(k.path);
+      const sel = k.nodeId && S.sel === k.nodeId;
+      out += `<div class="tnode ${k.dir ? "dir" : ""} ${sel ? "sel" : ""}"
+        data-tree="${esc(k.path)}" data-dir="${k.dir ? 1 : 0}" ${k.nodeId ? `data-nid="${esc(k.nodeId)}"` : ""}
+        style="padding-left:${6 + depth * 14}px" title="${esc(k.path)}${k.dir ? "" : " — " + esc(t("doubleClick"))}">
+        <span class="mk">${k.dir ? (open ? "v" : ">") : "-"}</span>
+        <span class="nm">${esc(k.name)}</span></div>`;
+      if (k.dir && open) out += render(k, depth + 1);
+    }
+    return out;
+  };
+  const total = D.files.length;
+  return `<div style="padding:10px 12px 0"><div style="font-size:12px;color:var(--text2)">${esc(t("analyzedFiles"))}</div>
+    <div class="sub">${total} ${esc(t("filesFromGraph"))}</div></div>
+    <div id="tree">${render(D.tree, 0)}</div>`;
+}
+function renderCrumbs() {
+  const layer = S.activeLayer ? D.layers.find(l => l.id === S.activeLayer) : null;
+  const parts = [];
+  if (!layer && !S.sel) {
+    parts.push(`<span class="cc" style="color:var(--accent);font-weight:600;letter-spacing:.06em">${esc(t("projectOverview"))}</span>`);
+  } else {
+    parts.push(`<span class="cb" data-act="overview">${esc(t("project"))}</span>`);
+    if (layer) {
+      parts.push(`<span class="cs">›</span><span class="cc">${esc(layer.name)}</span>`);
+      parts.push(`<span class="esc">${esc(t("escBack"))}</span>`);
+    } else if (S.sel) {
+      const n = D.byId.get(S.sel);
+      const l2 = D.layers.find(l => l.id === D.layerOf.get(S.sel));
+      if (l2) parts.push(`<span class="cs">›</span><span class="cc">${esc(l2.name)}</span>`);
+      parts.push(`<span class="cs">›</span><span class="cc" style="color:var(--text)">${esc(n ? n.name : "")}</span>`);
+    }
+  }
+  $("crumbs").innerHTML = parts.join("");
+  const pathHint = S.clickMode === "path"
+    ? `<br><b style="color:var(--accent)">${esc(t("pathModeOn"))}</b> ${S.pathNodes.length ? "· " + S.pathNodes.length : "· " + esc(t("clickModeHint"))}`
+    : "";
+  $("stageHint").innerHTML = (S.view === "domain"
+    ? `${esc(t("moduleHint"))} · ${Math.round((S.domainZoom || 1) * 100)}%`
+    : S.view === "knowledge"
+      ? `${D.commGroups.length} ${esc(t("communities"))} · ${esc(t("sphereHint"))}`
+      : `${D.nodes.length} ${esc(t("nodes"))} · ${D.edges.length} ${esc(t("edges"))}<br>` +
+        (syncMassive()
+          ? `<b style="color:var(--accent)">${esc(t("lodEdges"))}</b>`
+          : esc(t("pressDrag")))) + pathHint;
+}
+/* 大规模图：默认隐藏普通关系边，点节点/悬停/追踪才展开它的边 */
+function syncMassive() { return D.nodes.length > 3500 && D.edges.length > 9000; }
+function renderStatus() {
+  const view = S.view === "domain" ? t("domain") : S.view === "knowledge" ? t("knowledge") : t("structural");
+  $("statusbar").innerHTML = `
+    <span><b>${D.nodes.length}</b> ${esc(t("nodes"))}</span>
+    <span><b>${D.edges.length}</b> ${esc(t("edges"))}</span>
+    <span><b>${D.layers.length}</b> ${esc(t("layers"))}</span>
+    <span>${esc(view)}</span>
+    ${S.focus ? `<span style="color:var(--accent)">${esc(t("showingNeighborhood"))}</span>` : ""}
+    <span class="grow"></span>
+    <span class="kbd">?</span> ${esc(t("help"))}
+    <span class="kbd">/</span> ${esc(t("focusSearch"))}`;
+}
+function renderBottomNav() {
+  const items = [["graph", t("graph"), '<path d="M2 12l3-4 3 2 4-6 2 3"/>'],
+    ["info", t("info"), '<circle cx="8" cy="8" r="5.5"/><path d="M8 7v4M8 4.5v.8"/>'],
+    ["files", t("tree"), '<path d="M3 3h4l1 2h5v8H3z"/>']];
+  $("bottomNav").innerHTML = items.map(([k, label, path]) =>
+    `<button data-mtab="${k}" class="${S.mtab === k ? "on" : ""}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">${path}</svg>${esc(label)}</button>`).join("");
+  document.body.dataset.mtab = S.mtab;
+}
+function renderTourHud() {
+  const hud = $("tourHud");
+  if (!S.tour.active || !D.tour.length) { hud.classList.add("hidden"); hud.innerHTML = ""; return; }
+  const step = D.tour[S.tour.step] || D.tour[0];
+  const total = D.tour.length;
+  hud.classList.remove("hidden");
+  hud.innerHTML = `
+    <button class="ic" data-act="endTour" title="${esc(t("exitTour"))}"
+      style="width:26px;height:26px;border-radius:6px;color:var(--muted)">✕</button>
+    <div class="tm"><b>${esc(t("tour"))} ${S.tour.step + 1} / ${total}</b>
+      <span>${esc(step.title)}</span></div>
+    <div class="pips">${D.tour.map((_, i) => `<i data-tour="${i}" class="${i === S.tour.step ? "on" : ""}"></i>`).join("")}</div>
+    <div class="nav">
+      <button data-act="tourPrev" ${S.tour.step === 0 ? "disabled" : ""}>‹</button>
+      <button data-act="tourNext" ${S.tour.step >= total - 1 ? "disabled" : ""}>›</button>
+    </div>`;
+}
+function renderBanners() {
+  const out = [];
+  if (S.diff && DIFF) {
+    const c = (DIFF.changed || []).length, a = (DIFF.affected || []).length;
+    out.push(`<div class="banner warn"><span>${esc(t("changed"))} <b>${c}</b></span>
+      <span>${esc(t("affected"))} <b>${a}</b></span>
+      <span class="grow"></span>
+      <button data-act="diffOff">×</button></div>`);
+  }
+  const warns = (GRAPH && GRAPH.project && GRAPH.project.warnings) || [];
+  if (warns.length) out.push(`<div class="banner err"><span class="grow">${esc(warns.slice(0, 2).join(" · "))}</span>
+    <button data-act="clearWarn">×</button></div>`);
+  $("banners").innerHTML = out.join("");
+}
+function toast(msg, ms) {
+  const el = document.createElement("div");
+  el.className = "toast"; el.innerHTML = msg;
+  $("toastRoot").appendChild(el);
+  setTimeout(() => el.remove(), ms || 1800);
+}
+/* 知识视图专属：社区球透明度（唯一入口，别在筛选面板里再放一份） */
+function renderSphereCtl() {
+  const el = $("sphereCtl");
+  if (!el) return;
+  /* 显隐由 JS 决定，不依赖 body 上的状态镜像（移动端曾经因此整块不显示） */
+  el.style.display = S.view === "knowledge" ? "flex" : "none";
+  if (S.view !== "knowledge") return;
+  const pct = Math.round(clamp(S.sphereAlpha == null ? 0.14 : S.sphereAlpha, 0.02, 0.55) * 100);
+  el.innerHTML = `<span>◍ ${esc(t("sphereAlpha"))}</span>
+    <input type="range" id="sphereRange" min="2" max="55" step="1" value="${pct}">
+    <span class="val" id="sphereVal">${pct}%</span>`;
+}

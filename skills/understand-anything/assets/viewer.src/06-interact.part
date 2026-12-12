@@ -1,0 +1,401 @@
+
+/* ── §D1 选择与导航（唯一入口） ─────────────────────────────────── */
+function setClickMode(m) {
+  S.clickMode = m === "path" ? "path" : "normal";
+  S.pathNodes = [];
+  if (S.clickMode === "normal") S.sel = null;
+  sync();
+}
+function togglePathNode(id) {
+  if (!id) { S.pathNodes = []; sync(); return; }
+  const arr = S.pathNodes.slice(), at = arr.indexOf(id);
+  if (at >= 0) arr.splice(at, 1); else arr.push(id);
+  if (arr.length > 12) arr.shift();
+  S.pathNodes = arr;
+  S.sel = arr.length ? arr[arr.length - 1] : null;
+  sync();
+}
+function selectNode(id, opts) {
+  if (id && !D.byId.has(id)) id = null;
+  /* 路径模式：点击不换选中，而是往路径链里加/删一个节点 */
+  if (S.clickMode === "path") { togglePathNode(id); return; }
+  if (S.sel === id) { sync(); return; }
+  if (S.sel && !(opts && opts.noHistory)) {
+    S.history.push(S.sel);
+    if (S.history.length > 50) S.history.shift();
+  }
+  S.sel = id;
+  if (id) { revealNode(id); S.tab = "info"; if (isMobile()) S.mtab = "info"; }
+  /* 代码面板开着时，点哪个符号就滚到哪个符号——不用自己在大文件里找 */
+  if (id && S.code.open && id !== S.code.id) {
+    const cn = D.byId.get(id);
+    if (cn && cn.filePath) { S.code.id = id; S.code.lesson = -1; renderCode(); }
+  }
+  sync();
+  if (id) toastName(D.byId.get(id));
+}
+function toastName(n) { /* 保持接口：仅在需要时更新画布高亮，不弹 toast */ }
+function revealNode(id) {
+  const n = D.byId.get(id);
+  if (!n) return;
+  S.hideTypes.delete(n.type);
+  if (n.complexity) S.hideComplex.delete(n.complexity);
+  const layer = D.layerOf.get(id);
+  if (layer) S.hideLayers.delete(layer);
+  if (S.activeLayer && layer && layer !== S.activeLayer) S.activeLayer = layer;
+  if (S.activeCommunity != null && D.communities.get(id) !== S.activeCommunity)
+    S.activeCommunity = null;
+  if (S.focus && id !== S.focus && !neighborsOf(S.focus).has(id)) S.focus = null;
+}
+function goBackNode() {
+  const prev = S.history.pop();
+  if (prev) { S.sel = null; selectNode(prev, { noHistory: true }); }
+}
+function setFocus(id) {
+  S.focus = S.focus === id ? null : id;
+  S.sel = id;
+  sync();
+}
+function setView(v) {
+  S.view = v; S.sel = null; S.focus = null; S.activeDomain = null; S.activeCommunity = null;
+  document.body.dataset.view = v;
+  layoutForView(v);
+  if (v === "domain") fitDomain(); else fitView();
+  sync();
+}
+/* 视角档位（overview / learn / deep）：一次性把该档位的默认状态落下来，
+   包括详情粒度、函数开关、追踪深度、相机自转——三个档位必须"看得出来不一样" */
+function setPersona(p) {
+  if (!PERSONA_CFG[p]) p = "learn";
+  S.persona = p;
+  if (p === "overview") { S.detail = "file"; S.showFn = false; }
+  else { S.detail = "class"; S.showFn = true; }
+  if (S.trace) {
+    const up = p === "deep" ? 3 : 2, down = p === "deep" ? 3 : 2;
+    S.trace = { ...S.trace, up, down };
+  }
+  layoutForView(S.view);
+  if (S.view === "domain") fitDomain(); else fitView();
+  /* 深入档位把镜头推近一点：符号名和调用关系才看得清 */
+  if (p === "deep") { CAM.zoom = CAMT.zoom = clamp(CAM.zoom * 1.12, 0.3, 4); }
+  sync(); dirty = true;
+}
+function setDetail(d) {
+  S.detail = d;
+  if (d === "file") S.showFn = false;
+  relayout();
+  sync();
+}
+function setLang(l) {
+  S.lang = l;
+  document.documentElement.lang = l === "zh" ? "zh-CN" : "en";
+  const sm = $("search");
+  if (sm) sm.placeholder = t("search");
+  sync();
+}
+function layoutForView(v) {
+  if (v === "knowledge") layoutKnowledge(); else layoutStructural();
+}
+function relayout() {
+  layoutForView(S.view);
+  S.domainScroll = 0;
+  touchDomain();
+  fitView();
+}
+
+/* ── §D2 命中测试 ───────────────────────────────────────────────── */
+function pick(x, y) {
+  if (!GRAPH) return null;
+  if (S.view === "domain") return domainHit(x, y);   /* {kind:'card'|'group'|'layerhead'} */
+  let best = null, bestD = 1e9;
+  for (const n of visibleNodes()) {
+    if (!Number.isFinite(n.sx)) continue;
+    const r = Math.max(9, nodeRadius(n) * clamp(n.scale, 0.4, 2.4) + 5);
+    const d = Math.hypot(n.sx - x, n.sy - y);
+    if (d < r && d < bestD) { best = n; bestD = d; }
+  }
+  return best;
+}
+/* 知识视图：命中哪个社区球（球体本身可拖动） */
+function sphereAt(x, y) {
+  let best = null, bestD = 1e9;
+  for (const g of D.commGroups) {
+    if (!Number.isFinite(g._sx) || !Number.isFinite(g._r)) continue;
+    const d = Math.hypot(g._sx - x, g._sy - y);
+    if (d <= g._r && d < bestD) { best = g; bestD = d; }
+  }
+  return best;
+}
+/* 点节点即开始路径追踪（领域图/知识图/结构图统一入口） */
+function startTrace(id) {
+  if (!id || !D.byId.has(id)) { S.trace = null; sync(); return; }
+  S.trace = { id, up: 2, down: 2, chain: null, chainIds: null, open: S.trace && S.trace.open !== false };
+  sync();
+}
+
+/* ── §D3 指针 / 相机 ────────────────────────────────────────────── */
+let drag = null;
+/* 旋转惯性：松手后按这个角速度继续转，逐帧衰减（0.935） */
+let spin = { yaw: 0, pitch: 0 };
+function scenePos(ev) {
+  const r = scene.getBoundingClientRect();
+  return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+}
+/* 屏幕位移 → 世界位移（相机右/上基向量，除以该深度的投影缩放） */
+function screenToWorld(dx, dy, depth) {
+  const cy = Math.cos(CAM.yaw), sy = Math.sin(CAM.yaw);
+  const cp = Math.cos(CAM.pitch), sp = Math.sin(CAM.pitch);
+  const s = CAM.fov / Math.max(24, depth) * CAM.zoom;
+  return {
+    x: (dx * cy + dy * -sy * sp) / s,
+    y: (dy * cp) / s,
+    z: (dx * -sy + dy * -cy * sp) / s,
+  };
+}
+function bindPointer() {
+  scene.addEventListener("pointerdown", ev => {
+    scene.setPointerCapture(ev.pointerId);
+    const p = scenePos(ev);
+    drag = { x: ev.clientX, y: ev.clientY, moved: 0, pan: ev.button === 1 || ev.shiftKey, mode: null };
+    if (S.view === "domain") {
+      const c = domainHit(p.x, p.y);
+      const L = domainLayout();
+      const zoom = S.domainZoom || 1;
+      const wx = (p.x - (S.domainPanX || 0)) / zoom, wy = (p.y - (S.domainPanY || 0)) / zoom;
+      if (c && c.kind === "card") {
+        drag.mode = "module"; drag.card = c.card;
+        drag.ox = p.x - c.card.x; drag.oy = p.y - c.card.y;
+        /* 不夹死：卡片挪出多少，组框/层框就长多少（layout 按卡片外圈算框），
+           所以「文件只会在框里」是结果而不是限制——向内拖回来框会自动缩回 */
+        drag.baseX = c.card.x; drag.baseY = c.card.y;
+      } else if (c && c.kind === "group") {
+        /* 拖文件夹 = 整组挪（框跟着走，不会把文件甩到框外） */
+        drag.mode = "group"; drag.group = c.group; drag.moved0 = 0;
+      } else if (c && c.kind === "layerhead") {
+        /* 拖层头 = 整层搬家；不动松手才是收起/展开 */
+        drag.mode = "layer"; drag.band = c.band;
+      } else {
+        /* 拖层内空白也等于拖整层：每一层都要能挪，不能只认层头 */
+        const band = L.bands.find(b => wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h);
+        if (band) { drag.mode = "layer"; drag.band = band; }
+        else drag.mode = "pan";
+      }
+    } else {
+      const hit = pick(p.x, p.y);
+      /* 知识视图：球内的节点可单独拖；拖球壳边缘 / Alt+拖 = 搬整颗球 */
+      const g = S.view === "knowledge" ? sphereAt(p.x, p.y) : null;
+      const rim = g && Math.hypot(p.x - g._sx, p.y - g._sy) > g._r - 15;
+      /* 两种交互模式：抓手 = 左键拖动旋转（Ctrl 临时切点击）；点击 = 直接拖节点/球 */
+      const grab = (S.interact !== "select") !== (ev.ctrlKey || ev.metaKey);
+      drag.hit = hit; drag.grab = grab;
+      if (drag.pan) drag.mode = "pan";
+      else if (grab) drag.mode = "orbit";       /* 抓手：按在节点上也照样转视角 */
+      else if (g && (ev.altKey || rim || !hit)) { drag.mode = "sphere"; drag.sphere = g; sphAttach(g); }
+      else if (hit) { drag.mode = "node"; drag.node = hit; }
+      else drag.mode = "orbit";
+    }
+    if (!drag.mode) drag.mode = drag.pan ? "pan" : "orbit";
+
+    scene.classList.add("dragging");
+  });
+  /* 双击：钉住的模块卡复位；其余情况打开源码（与状态栏 press hint 的文案一致） */
+  scene.addEventListener("dblclick", ev => {
+    const p = scenePos(ev);
+    if (S.view === "domain") {
+      const c = domainHit(p.x, p.y);
+      if (!c) return;
+      if (c.kind === "group") { toggleDomainGroup(c.group.key); return; }
+      if (c.kind === "layerhead") { toggleLayerBand(c.band.id); return; }
+      if (S.modOff[c.id]) { delete S.modOff[c.id]; touchDomain(); sync(); dirty = true; return; }
+      openCode(c.id);
+      return;
+    }
+    const hit = pick(p.x, p.y);   /* pick 返回节点对象，不是 id */
+    if (hit) openCode(hit.id);
+  });
+  scene.addEventListener("pointermove", ev => {
+    HOVER_POS = scenePos(ev);
+    if (!drag) {
+      const hit = pick(HOVER_POS.x, HOVER_POS.y);
+      const id = hit ? hit.id : null;
+      if (id !== S.hover) {
+        S.hover = id;
+        /* 抓手模式整屏都是抓手；点击模式在节点/卡片上显示 move，提示可拖 */
+        const grabMode = S.interact !== "select";
+        scene.style.cursor = !hit ? (grabMode ? "grab" : "default")
+          : hit.kind === "group" ? "move"
+          : hit.kind === "layerhead" ? "pointer"
+          : grabMode ? "grab" : "move";
+      }
+      return;
+    }
+    const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+    drag.x = ev.clientX; drag.y = ev.clientY;
+    drag.moved += Math.abs(dx) + Math.abs(dy);
+
+    /* 领域图：拖模块卡 / 拖背景平移 */
+    if (drag.mode === "module") {
+      const zoom = S.domainZoom || 1;
+      const off = S.modOff[drag.card.id] || { x: 0, y: 0 };
+      const nx = off.x + dx / zoom, ny = off.y + dy / zoom;
+      /* 不再冻住框去夹卡片：偏移多少，外框就按最外圈重新适配（见 domainLayout 的组框/层框计算） */
+      S.modOff[drag.card.id] = { x: nx, y: ny };
+      touchDomain();
+      return;
+    }
+    if (drag.mode === "group") {
+      /* 文件夹整组平移：折叠态没有子卡片，必须改组的偏移才能看见框在动 */
+      const zoom = S.domainZoom || 1;
+      const key = drag.group.key;
+      const off = S.groupOff[key] || { x: 0, y: 0 };
+      S.groupOff[key] = { x: off.x + dx / zoom, y: off.y + dy / zoom };
+      touchDomain();
+      return;
+    }
+    if (drag.mode === "layer") {
+      /* 整层平移：层偏移同时作用于层头和层内所有组 */
+      const zoom = S.domainZoom || 1;
+      const id = drag.band.id;
+      const off = S.layerOff[id] || { x: 0, y: 0 };
+      S.layerOff[id] = { x: off.x + dx / zoom, y: off.y + dy / zoom };
+      touchDomain();
+      return;
+    }
+    if (S.view === "domain") {
+      S.domainPanX = (S.domainPanX || 0) + dx;
+      S.domainPanY = (S.domainPanY || 0) + dy;
+      return;
+    }
+    /* 3D：拖节点 / 拖球体 / 转相机 / 平移 */
+    if (drag.mode === "node" || drag.mode === "sphere") {
+      const depth = drag.mode === "node" ? drag.node.depth : drag.sphere._depth;
+      const w = screenToWorld(dx, dy, depth || CAM.dist);
+      if (drag.mode === "node") {
+        const n = drag.node;
+        n.x += w.x; n.y += w.y; n.z += w.z;
+        /* 知识视图：节点不许飘出社区球 */
+        if (S.view === "knowledge" && n.comm != null) {
+          const g = D.commGroups[n.comm];
+          if (g) {
+            const ox = n.x - g.cx, oy = n.y - g.cy, oz = n.z - g.cz;
+            const d = Math.hypot(ox, oy, oz), lim = g.R * 0.92;
+            if (d > lim) { const f = lim / d; n.x = g.cx + ox * f; n.y = g.cy + oy * f; n.z = g.cz + oz * f; }
+          }
+        }
+        n.px = n.x; n.py = n.y; n.pz = n.z;
+        pushNeighbors(n.id, 30);
+      } else {
+        const g = drag.sphere;
+        g.cx += w.x; g.cy += w.y; g.cz += w.z;
+        for (const id of g.nodeIds) {
+          const n = D.byId.get(id);
+          if (!n) continue;
+          if (n._sph === g) {
+            /* 惯性：目标随球走，粒子只被带 72%，剩下的落差由弹簧追——松手后回弹撞壁 */
+            n.x = g.cx + n._lo.x; n.y = g.cy + n._lo.y; n.z = g.cz + n._lo.z;
+            n.px += w.x * 0.72; n.py += w.y * 0.72; n.pz += w.z * 0.72;
+            n.vx += w.x * 0.10; n.vy += w.y * 0.10; n.vz += w.z * 0.10;
+          } else {
+            n.x += w.x; n.y += w.y; n.z += w.z;
+            n.px = n.x; n.py = n.y; n.pz = n.z;
+          }
+        }
+      }
+      return;
+    }
+    if (drag.mode === "pan") {
+      const k = CAM.dist / CAM.fov / CAM.zoom;
+      CAM.vx -= dx * k; CAM.vy -= dy * k;
+    } else {
+      /* 未选中节点上按下：小位移算点击（松手选中），一旦超过阈值就升级成转相机，
+         否则「想转视角却按在点上」会整段拖动毫无反应 */
+      if (drag.mode === "click" && drag.moved <= 6) return;
+      drag.mode = "orbit";
+      CAM.yaw += dx * 0.0040; CAMT.yaw = CAM.yaw;
+      CAM.pitch = clamp(CAM.pitch + dy * 0.0048, -1.15, 1.15); CAMT.pitch = CAM.pitch;
+      /* 角速度夹紧，避免一次猛拖转出好几圈 */
+      spin.yaw = clamp(dx * 0.0028, -0.05, 0.05);
+      spin.pitch = clamp(dy * 0.0028, -0.045, 0.045);
+    }
+  });
+  scene.addEventListener("pointerup", ev => {
+    scene.classList.remove("dragging");
+    const d = drag; drag = null;
+    if (!d) return;
+    if (d.moved > 6) return;
+    if (d.mode === "click") { /* 拖了但没选中 → 不回退相机，直接当点击 */ }
+    const p = scenePos(ev);
+    const hit = pick(p.x, p.y) || (d.mode === "orbit" ? d.hit : null);
+    if (hit && hit.kind === "layerhead") { toggleLayerBand(hit.band.id); return; }
+    /* 只有标题条算「点击展开/收起」；框内空白拖过没动不该顺手把组收起来 */
+    if (hit && hit.kind === "group") { if (hit.head) toggleDomainGroup(hit.group.key); return; }
+    if (hit) {
+      selectNode(hit.id);
+      if (S.view === "domain" || S.view === "knowledge") startTrace(hit.id);
+    } else if (d.mode === "pan" || d.mode === "orbit" || d.mode === "click") {
+      if (S.clickMode === "path") { if (S.pathNodes.length) togglePathNode(null); }
+      else if (S.sel) selectNode(null);
+      S.trace = null;
+    }
+  });
+  scene.addEventListener("wheel", ev => {
+    ev.preventDefault();
+    if (S.view === "domain") {
+      const r = scene.getBoundingClientRect();
+      const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+      if (ev.shiftKey) S.domainPanX = (S.domainPanX || 0) - ev.deltaY * 0.8;
+      else setDomainZoom((S.domainZoom || 1) * Math.exp(-ev.deltaY * 0.0012), mx, my);
+      return;
+    }
+    const factor = Math.exp(-ev.deltaY * 0.0011);
+    CAM.zoom = clamp(CAM.zoom * factor, 0.3, 4);
+  }, { passive: false });
+  window.addEventListener("resize", () => {
+    const w0 = W, h0 = H;
+    resize();
+    /* 尺寸变化超过 12% 才重新贴合，避免拖侧栏时的抖动 */
+    if (Math.abs(W - w0) > W * 0.12 || Math.abs(H - h0) > H * 0.12) fitView();
+    sync(); dirty = true;
+  });
+}
+/* ── §D4 键盘（唯一快捷键处理处） ───────────────────────────────── */
+function bindKeys() {
+  document.addEventListener("keydown", ev => {
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      if (S.menu) { S.menu = null; sync(); return; }
+      if (S.path) { S.path = false; sync(); return; }
+      if (S.help) { S.help = false; sync(); return; }
+      if (S.onboard) { dismissOnboard(false); return; }
+      if (S.code.expanded) { S.code.expanded = false; sync(); return; }
+      if (S.code.open) { S.code.open = false; sync(); return; }
+      if (S.focus) { S.focus = null; sync(); return; }
+      if (S.clickMode === "path" && S.pathNodes.length) { togglePathNode(null); return; }
+      if (S.sel) { S.sel = null; sync(); return; }
+      if (S.activeLayer) { S.activeLayer = null; sync(); return; }
+      if (S.tour.active) { endTour(); return; }
+      return;
+    }
+    if (typing) return;
+    const k = ev.key;
+    if (k === "?" || (k === "/" && ev.shiftKey)) { S.help = !S.help; sync(); return; }
+    if (k === "/") { ev.preventDefault(); $("search").focus(); return; }
+    if (k === "ArrowRight" && S.tour.active) { tourGo(S.tour.step + 1); return; }
+    if (k === "ArrowLeft" && S.tour.active) { tourGo(S.tour.step - 1); return; }
+    const low = k.toLowerCase();
+    if (low === "h") { S.interact = S.interact === "select" ? "grab" : "select"; sync(); return; }
+    if (low === "d" && !ev.ctrlKey && !ev.metaKey) { toggleDiff(); return; }
+    if (low === "f" && !ev.ctrlKey && !ev.metaKey) { S.menu = S.menu === "filter" ? null : "filter"; sync(); return; }
+    if (low === "e" && !ev.ctrlKey && !ev.metaKey) { S.menu = S.menu === "export" ? null : "export"; sync(); return; }
+    if (low === "p" && !ev.ctrlKey && !ev.metaKey) { S.path = true; sync(); return; }
+    if (low === "c" && !ev.ctrlKey && !ev.metaKey) { setClickMode(S.clickMode === "path" ? "normal" : "path"); return; }
+  });
+}
+function isMobile() { return window.innerWidth < 768; }
+function toggleDiff() {
+  if (!DIFF) { toast(t("noDiff")); return; }
+  S.diff = !S.diff;
+  sync();
+}

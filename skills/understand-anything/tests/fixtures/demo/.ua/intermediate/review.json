@@ -1,0 +1,24 @@
+{
+  "issues": [],
+  "warnings": [
+    "节点 'document:README.md' 没有任何边（孤岛）",
+    "节点 'config:package.json' 没有任何边（孤岛）"
+  ],
+  "stats": {
+    "totalNodes": 19,
+    "totalEdges": 14,
+    "totalLayers": 4,
+    "tourSteps": 5,
+    "nodeTypes": {
+      "class": 2,
+      "config": 1,
+      "document": 1,
+      "file": 7,
+      "function": 8
+    },
+    "edgeTypes": {
+      "contains": 10,
+      "imports": 4
+    }
+  }
+}

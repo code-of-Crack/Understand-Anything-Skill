@@ -1,0 +1,337 @@
+<script>
+/* ══════════════════════════════════════════════════════════════════════════
+   Understand Anything · 单文件查看器 v6
+   模块划分（每项功能只归属一个模块，禁止跨模块重复实现）：
+     §A 数据与常量      §B 索引与布局     §C 绘制与命中
+     §D 交互与相机      §E 外壳渲染       §F 详情面板
+     §G 源码与高亮      §H 搜索/筛选/路径/导出/主题/导览/引导
+   ══════════════════════════════════════════════════════════════════════════ */
+const GRAPH = /*__UA_GRAPH__*/null;
+const PROJECT_ROOT = /*__UA_ROOT__*/"";
+const SOURCES = /*__UA_SOURCES__*/null;
+const DIFF = /*__UA_DIFF__*/null;
+const DOMAINS = /*__UA_DOMAINS__*/null;
+
+/* ── §A1 国际化（zh / en；新增语言只需再加一项） ───────────────── */
+const I18N = {
+  zh: {
+    app: "Understand Anything", project: "项目", overview: "概览", learn: "学习", deep: "深入",
+    overviewDesc: "高层次架构视图", learnDesc: "完整仪表盘与导览学习", deepDesc: "代码聚焦与深入",
+    structural: "结构图", domain: "领域图", knowledge: "知识图",
+    files: "文件", classes: "+类", fn: "函数", fnTitle: "切换函数节点（可能降低渲染速度）",
+    filesTitle: "仅文件 — 架构级依赖（快速）", classesTitle: "文件 + 类 — 代码结构及继承关系",
+    info: "信息", tree: "文件", graph: "图谱",
+    search: "搜索节点名称、摘要或标签...", fuzzy: "模糊", semantic: "语义", result: "结果",
+    noResult: "没有匹配的节点", searchHint: "↑↓ 选择 · Enter 打开 · Esc 关闭",
+    nodes: "节点", edges: "边", layers: "层级", types: "类型", fileTypes: "文件类型",
+    languages: "编程语言", frameworks: "框架", nodeTypeDist: "节点类型分布",
+    complexityDist: "复杂度分布", simple: "简单", moderate: "中等", complex: "复杂",
+    topNodes: "连接最多的节点", avgConn: "节点平均连接数", analyzed: "分析时间",
+    startTour: "开始导览", noTour: "无导览可用",
+    noTourHint: "从知识图谱生成导览以获取代码库的引导式讲解",
+    projectTour: "项目导览", steps: "步", guidedWalkthrough: "代码库引导式讲解",
+    stepList: "步骤", prev: "上一步", next: "下一步", finish: "完成", exitTour: "退出导览",
+    tour: "导览", tourRefs: "引用组件", languageLesson: "语言讲解",
+    selectNode: "选择节点查看详情", back: "返回", focus: "聚焦", unfocus: "取消聚焦",
+    openCode: "打开代码", tags: "标签", connections: "连接", definedIn: "在此文件中定义",
+    languageConcepts: "语言概念", category: "分类", wikilinks: "维基链接", backlinks: "反向链接",
+    entities: "实体", businessRules: "业务规则", crossDomain: "跨领域", flows: "流程",
+    entryPoint: "入口点", implementation: "实现", complexity: "复杂度", tested: "有测试",
+    file: "文件", truncated: "(已截断)", preview: "预览",
+    autoSpin: "自动旋转", resetView: "重置视角",
+    filter: "筛选", resetAll: "重置全部", nodeTypes: "节点类型", edgeCategories: "边类别",
+    export: "导出", exportPng: "导出为 PNG", exportSvg: "导出为 SVG", exportJson: "导出为 JSON",
+    theme: "主题", accentColor: "强调色", headingFont: "标题字体", serif: "衬线", sans: "无衬线",
+    mono: "等宽", darkGold: "暗金", darkOcean: "深海", darkForest: "森林", darkRose: "玫瑰",
+    lightMinimal: "浅色极简",
+    pathFinder: "查找节点间路径", fromNode: "起点节点", toNode: "终点节点", searchPath: "查找路径",
+    selectNodePh: "选择一个节点...", pathFound: "找到路径", noPath: "这两个节点之间没有路径。",
+    pathHint: "广度优先（按跳数最短），把有向图当作无向图搜索。", close: "关闭",
+    help: "键盘快捷键", general: "通用", navigation: "导航", tourSec: "导览", viewSec: "视图",
+    focusSearch: "聚焦搜索栏", nextStep: "下一步导览", prevStep: "上一步导览",
+    toggleDiff: "切换差异模式", toggleFilter: "切换筛选面板", toggleExport: "切换导出菜单",
+    openPathFinder: "打开路径查找器", escapeDesc: "关闭面板和弹窗 / 返回概览",
+    toggleHint: "按 ? 随时切换此帮助", closeHint: "按 ESC 关闭",
+    diff: "差异", hideOverlay: "隐藏差异覆盖", showOverlay: "显示差异覆盖",
+    noDiff: "未加载差异数据", changed: "已修改", affected: "受影响",
+    backToDomains: "返回领域列表", domainEmpty: "没有领域数据。",
+    knowledgeEmpty: "没有可聚类的知识节点。", communities: "社区",
+    noCode: "该节点没有关联文件", codeUnavailable: "源码不可用", loading: "加载源码中...",
+    fullFile: "完整文件", lines: "行", source: "源码", rendered: "渲染", lesson: "讲解",
+    tourStep: "导览", overviewOnly: "该文件仅有概览讲解，暂无分段讲解。",
+    showLesson: "显示课程", hideLesson: "隐藏课程", openLarger: "展开全屏", closeExpanded: "退出全屏",
+    noGraph: "未加载知识图谱", noFilePaths: "未找到文件路径。",
+    analyzedFiles: "已分析文件", filesFromGraph: "来自当前知识图谱的文件",
+    escBack: "按 Esc 返回", doubleClick: "双击打开", projectOverview: "项目概览",
+    copy: "复制", copied: "已复制", exportDone: "已导出", notReady: "图谱尚未就绪",
+    onboardDismiss: "不再显示", onboardNext: "下一步", onboardPrev: "上一步",
+    onboardFinish: "开始探索", impact: "影响面", impactUp: "上游（谁依赖它）",
+    impactDown: "下游（它依赖谁）", hops: "跳",
+    modules: "模块", moduleHint: "层 → 文件夹 → 文件 · 点框展开 · 拖框移动 · 滚轮缩放 · 连线 = 模块间调用",
+    moduleCount: "个模块", sphereAlpha: "社区球透明度", sphereHint: "拖球体移动整个社区 · 球内节点可自由摆放",
+    trace: "路径追踪", traceUp: "上游", traceDown: "下游", pathsThrough: "经过此节点的路径",
+    noPaths: "该节点没有独立的起止路径", chainUnit: "条", showAll: "展开全部", showLess: "收起",
+    pathSearchPh: "名称 / 路径 / 标签，支持模糊匹配", allTypes: "全部", clear: "清空",
+    clickNormal: "普通", clickPath: "路径", clickModeHint: "点击模式：普通 = 选中并高亮邻域；路径 = 依次点节点连成路径",
+    pathModeOn: "路径模式", pathModeOff: "普通模式", pathClear: "清空路径", domainZoom: "缩放", collapseAll: "全部收起", expandAll: "全部展开",
+    clickToExpand: "点击展开 · 拖框移动", domainReset: "复位视图", layoutProgress: "正在排布", zoomIn: "放大", zoomOut: "缩小",
+    collapseSide: "收起侧栏", expandSide: "展开侧栏",
+    interactGrab: "抓手", interactSelect: "点击",
+    interactGrabHint: "抓手模式：左键拖动旋转视角；按住 Ctrl 临时切到点击模式（拖节点）",
+    interactSelectHint: "点击模式：左键拖动节点/知识球；空白处拖动仍可旋转；按住 Ctrl 临时切回抓手",
+    tipOverview: "概览：只显示文件级节点与模块依赖，符号和内部调用已收起", tipLearn: "学习：文件 + 类/函数，配合右侧导览逐步读", tipDeep: "深入：全部节点与边，详情给出入/出度与更深追踪",
+    degIn: "被依赖", degOut: "依赖", overviewHint: "切到「学习」或「深入」可看文件内成员与调用",
+    levels: "层", entryOf: "起点", exitOf: "终点", dragModule: "拖动模块 · 双击打开代码",
+    moduleInvoke: "调用", noCall: "无跨模块调用", resetLayout: "复位布局", pinHint: "已钉住位置 · 双击复位",
+    langName: "中", welcome: "欢迎进入知识图", threeViews: "顶部三个视图",
+    searchClick: "搜索 + 点节点", layerTour: "筛选 + 导览", moreFeat: "更多隐藏功能",
+    emptySide: "点击画布中的任意节点查看详情", showingNeighborhood: "只显示邻域",
+    clearFocus: "取消聚焦", community: "社区", noTourSteps: "没有导览步骤",
+    pressDrag: "拖拽旋转 · 滚轮缩放 · Shift 拖拽平移",
+  lodEdges: "节点较多：关系边已隐藏，点节点 / 悬停 / 追踪可展开它的边",
+    medium: "中等", untagged: "无标签",
+  },
+  en: {
+    app: "Understand Anything", project: "Project", overview: "Overview", learn: "Learn",
+    deep: "Deep Dive", overviewDesc: "High-level architecture view",
+    learnDesc: "Full dashboard with guided tours", deepDesc: "Code-focused and deep dive",
+    structural: "Structural", domain: "Domain", knowledge: "Knowledge",
+    files: "Files", classes: "+Classes", fn: "fn",
+    fnTitle: "Toggle function nodes (may slow rendering)",
+    filesTitle: "Files only — architectural dependencies (fast)",
+    classesTitle: "Files + classes — code structure and inheritance",
+    info: "Info", tree: "Files", graph: "Graph",
+    search: "Search node name, summary or tags...", fuzzy: "Fuzzy", semantic: "Semantic",
+    result: "result", noResult: "No matching nodes", searchHint: "↑↓ select · Enter open · Esc close",
+    nodes: "Nodes", edges: "Edges", layers: "Layers", types: "Types", fileTypes: "File types",
+    languages: "Languages", frameworks: "Frameworks", nodeTypeDist: "Node type distribution",
+    complexityDist: "Complexity distribution", simple: "Simple", moderate: "Moderate",
+    complex: "Complex", topNodes: "Most connected nodes", avgConn: "Avg connections / node",
+    analyzed: "Analyzed", startTour: "Start tour", noTour: "No tour available",
+    noTourHint: "Generate a tour from the knowledge graph for a guided walkthrough",
+    projectTour: "Project Tour", steps: "steps", guidedWalkthrough: "guided codebase walkthrough",
+    stepList: "Steps", prev: "Previous", next: "Next", finish: "Finish", exitTour: "Exit tour",
+    tour: "Tour", tourRefs: "Referenced nodes", languageLesson: "Language lesson",
+    selectNode: "Select a node to see details", back: "Back", focus: "Focus", unfocus: "Unfocus",
+    openCode: "Open code", tags: "Tags", connections: "Connections",
+    definedIn: "Defined in this file", languageConcepts: "Language concepts", category: "Category",
+    wikilinks: "Wikilinks", backlinks: "Backlinks", entities: "Entities",
+    businessRules: "Business rules", crossDomain: "Cross-domain", flows: "Flows",
+    entryPoint: "Entry point", implementation: "Implementation", complexity: "Complexity",
+    tested: "Has tests", file: "file", truncated: "(truncated)", preview: "Preview",
+    autoSpin: "Auto-rotate", resetView: "Reset view",
+    filter: "Filter", resetAll: "Reset all", nodeTypes: "Node types", edgeCategories: "Edge categories",
+    export: "Export", exportPng: "Export as PNG", exportSvg: "Export as SVG",
+    exportJson: "Export as JSON", theme: "Theme", accentColor: "Accent color",
+    headingFont: "Heading font", serif: "Serif", sans: "Sans", mono: "Mono",
+    darkGold: "Dark Gold", darkOcean: "Dark Ocean", darkForest: "Dark Forest",
+    darkRose: "Dark Rose", lightMinimal: "Light Minimal",
+    pathFinder: "Dependency Path Finder", fromNode: "From node", toNode: "To node",
+    searchPath: "Find path", selectNodePh: "Select a node...", pathFound: "Path found",
+    noPath: "No path found between these nodes.",
+    pathHint: "Breadth-first search (fewest hops) treating the graph as undirected.",
+    close: "Close", help: "Keyboard shortcuts", general: "General", navigation: "Navigation",
+    tourSec: "Tour", viewSec: "View", focusSearch: "Focus search bar",
+    nextStep: "Next tour step", prevStep: "Previous tour step", toggleDiff: "Toggle diff mode",
+    toggleFilter: "Toggle filter panel", toggleExport: "Toggle export menu",
+    openPathFinder: "Open path finder", escapeDesc: "Close panels / back to overview",
+    toggleHint: "Press ? anytime to toggle this help", closeHint: "Press ESC to close",
+    diff: "Diff", hideOverlay: "Hide diff overlay", showOverlay: "Show diff overlay",
+    noDiff: "No diff data loaded", changed: "Changed", affected: "Affected",
+    backToDomains: "Back to domains", domainEmpty: "No domain graph available.",
+    knowledgeEmpty: "No knowledge nodes to cluster.", communities: "communities",
+    noCode: "This node has no file path", codeUnavailable: "Source unavailable",
+    loading: "Loading source...", fullFile: "Full file", lines: "lines", source: "Source",
+    rendered: "Rendered", lesson: "Lesson", tourStep: "Tour",
+    overviewOnly: "Only an overview lesson is available for this file.",
+    showLesson: "Show lesson", hideLesson: "Hide lesson", openLarger: "Expand",
+    closeExpanded: "Collapse", noGraph: "No knowledge graph loaded",
+    noFilePaths: "No file paths found.", analyzedFiles: "Analyzed files",
+    filesFromGraph: "Files from the current knowledge graph", escBack: "Esc to go back",
+    doubleClick: "double-click to open", projectOverview: "Project Overview",
+    copy: "Copy", copied: "Copied", exportDone: "Exported", notReady: "Graph not ready",
+    onboardDismiss: "Don't show again", onboardNext: "Next", onboardPrev: "Previous",
+    onboardFinish: "Start exploring", impact: "Impact", impactUp: "Upstream (depends on it)",
+    impactDown: "Downstream (it depends on)", hops: "hops", langName: "EN",
+    modules: "Modules", moduleHint: "Layer → folder → file · click to expand · drag box · wheel to zoom · lines = calls",
+    moduleCount: "modules", sphereAlpha: "Community sphere opacity",
+    sphereHint: "Drag a sphere to move its community · nodes stay inside",
+    trace: "Trace", traceUp: "Upstream", traceDown: "Downstream", pathsThrough: "Paths through this node",
+    noPaths: "No standalone path runs through this node", chainUnit: "paths", showAll: "Show all",
+    showLess: "Show less", pathSearchPh: "Name / path / tag, fuzzy match", allTypes: "All",
+    clickNormal: "Normal", clickPath: "Path", clickModeHint: "Click mode: Normal = select + highlight neighborhood; Path = chain clicks into a path",
+    pathModeOn: "Path mode", pathModeOff: "Normal mode", pathClear: "Clear path", domainZoom: "Zoom", collapseAll: "Collapse all", expandAll: "Expand all",
+    clickToExpand: "Click to expand · drag box", domainReset: "Reset view", layoutProgress: "Laying out", zoomIn: "Zoom in", zoomOut: "Zoom out",
+    collapseSide: "Collapse panel", expandSide: "Expand panel",
+    interactGrab: "Grab", interactSelect: "Pointer",
+    interactGrabHint: "Grab mode: left-drag orbits the camera; hold Ctrl to temporarily drag nodes",
+    interactSelectHint: "Pointer mode: left-drag nodes or knowledge spheres; drag empty space to orbit; hold Ctrl for grab",
+    tipOverview: "Overview: file-level nodes and module dependencies only", tipLearn: "Learn: files + symbols, read alongside the guided tour", tipDeep: "Deep: all nodes and edges, details add degree and deeper tracing",
+    degIn: "Used by", degOut: "Uses", overviewHint: "Switch to Learn or Deep for symbols and calls",
+    clear: "Clear", levels: "levels", entryOf: "Entry", exitOf: "Exit",
+    dragModule: "Drag module · double-click to open code", moduleInvoke: "calls", noCall: "no cross-module calls",
+    resetLayout: "Reset layout", pinHint: "Position pinned · double-click to reset",
+    welcome: "Welcome to the knowledge graph", threeViews: "Views at the top",
+    searchClick: "Search + click a node", layerTour: "Filter + project tour",
+    moreFeat: "More hidden features", emptySide: "Click any node on the canvas to see details",
+    showingNeighborhood: "Showing neighborhood", clearFocus: "Clear focus",
+    community: "Community", noTourSteps: "No tour steps",
+    pressDrag: "drag to orbit · wheel to zoom · Shift+drag to pan",
+  lodEdges: "Many nodes: edges hidden — click, hover or trace a node to see its edges",
+    medium: "Medium", untagged: "untagged",
+  },
+};
+
+/* ── §A2 常量表 ─────────────────────────────────────────────────── */
+const TYPE_COLOR = {
+  file: "--n-file", function: "--n-function", class: "--n-class", module: "--n-module",
+  concept: "--n-concept", config: "--n-config", document: "--n-document", service: "--n-service",
+  table: "--n-table", endpoint: "--n-endpoint", pipeline: "--n-pipeline", schema: "--n-schema",
+  resource: "--n-resource", domain: "--n-concept", flow: "--n-pipeline", step: "--n-function",
+  article: "--n-article", entity: "--n-entity", topic: "--n-topic", claim: "--n-claim",
+  source: "--n-source", page: "--n-concept", screen: "--n-service", component: "--n-class",
+  componentSet: "--n-module", instance: "--n-function", token: "--n-config",
+};
+const TYPE_LABEL = {
+  file: "file", function: "function", class: "class", module: "module", concept: "concept",
+  config: "config", document: "doc", service: "service", table: "table", endpoint: "endpoint",
+  pipeline: "pipeline", schema: "schema", resource: "resource", domain: "domain", flow: "flow",
+  step: "step", article: "article", entity: "entity", topic: "topic", claim: "claim",
+  source: "source", page: "page", screen: "screen", component: "component",
+  componentSet: "comp.set", instance: "instance", token: "token",
+};
+/* 中文类型名（键前缀 type: 避免与普通 i18n 键冲突；英文词典不给 → 回落英文名） */
+const TYPE_ZH = {
+  file: "文件", function: "函数", class: "类", module: "模块", concept: "概念",
+  config: "配置", document: "文档", service: "服务", table: "表", endpoint: "接口",
+  pipeline: "流水线", schema: "模式", resource: "资源", domain: "领域", flow: "流程",
+  step: "步骤", article: "文章", entity: "实体", topic: "主题", claim: "论断",
+  source: "来源", page: "页面", screen: "界面", component: "组件",
+  componentSet: "组件集", instance: "实例", token: "令牌",
+};
+function typeLabel(tp) {
+  if (S.lang === "zh" && TYPE_ZH[tp]) return TYPE_ZH[tp];
+  return TYPE_LABEL[tp] || tp || "";
+}
+/* 7 类文件类型聚合（总览用，与上游 categoryBreakdown 一致） */
+const CATEGORY_GROUPS = [
+  { key: "code", types: ["file", "function", "class", "module", "concept"], color: "--n-file" },
+  { key: "config", types: ["config"], color: "--n-config" },
+  { key: "docs", types: ["document"], color: "--n-document" },
+  { key: "infra", types: ["service", "resource", "pipeline"], color: "--n-service" },
+  { key: "data", types: ["table", "endpoint", "schema"], color: "--n-table" },
+  { key: "domain", types: ["domain", "flow", "step"], color: "--n-concept" },
+];
+const CATEGORY_LABEL = { code: "代码", config: "配置", docs: "文档", infra: "基础设施",
+  data: "数据", domain: "领域", knowledge: "知识" };
+/* 9 类边 + 成员（与上游 EDGE_CATEGORY_MAP 对齐） */
+/* 关系类型配色：结构图/知识图的连线按「关系」上色，一眼分辨 imports / calls / depends */
+const EDGE_COLOR = {
+  structural: "#7fe3c0",
+  behavioral: "#ffc470",
+  dataflow:   "#6fb6ff",
+  dependency: "#c9a4ff",
+  semantic:   "#8f939c",
+  infra:      "#ff9e7a",
+  domain:     "#f6d48a",
+};const EDGE_CATEGORY = {
+  structural: ["imports", "exports", "contains", "inherits", "implements"],
+  behavioral: ["calls", "subscribes", "publishes", "middleware"],
+  dataflow: ["reads_from", "writes_to", "transforms", "validates"],
+  dependency: ["depends_on", "tested_by", "configures"],
+  semantic: ["related", "similar_to"],
+  infra: ["deploys", "serves", "migrates", "documents", "provisions", "triggers", "routes",
+    "defines_schema"],
+  domain: ["contains_flow", "flow_step", "cross_domain"],
+  knowledge: ["cites", "contradicts", "builds_on", "exemplifies", "categorized_under", "authored_by"],
+  design: ["instance_of", "variant_of", "uses_token"],
+};
+const EDGE_CAT_LABEL = { structural: "结构", behavioral: "行为", dataflow: "数据流",
+  dependency: "依赖", semantic: "语义", infra: "基础设施", domain: "领域", knowledge: "知识",
+  design: "设计" };
+/* 37 种边类型的中文方向标签（forward=本节点为 source） */
+const EDGE_ZH = {
+  imports: ["导入", "被导入"], exports: ["导出到", "被导出"], contains: ["包含", "被包含"],
+  inherits: ["继承自", "被继承"], implements: ["实现", "被实现"], calls: ["调用", "被调用"],
+  subscribes: ["订阅", "被订阅"], publishes: ["发布到", "被消费"], middleware: ["中间件", "使用中间件"],
+  reads_from: ["读取", "被读取"], writes_to: ["写入", "被写入"], transforms: ["转换", "被转换"],
+  validates: ["验证", "被验证"], depends_on: ["依赖", "被依赖"], tested_by: ["被测试", "测试"],
+  configures: ["配置", "被配置"], related: ["相关", "相关"], similar_to: ["相似", "相似"],
+  deploys: ["部署", "被部署"], serves: ["服务", "被服务"], migrates: ["迁移", "被迁移"],
+  documents: ["文档化", "被文档化"], provisions: ["提供", "被提供"], routes: ["路由到", "被路由"],
+  defines_schema: ["定义架构", "架构被定义"], triggers: ["触发", "被触发"],
+  contains_flow: ["包含流程", "流程所在"], flow_step: ["流程步骤", "步骤所属"],
+  cross_domain: ["跨领域到", "跨领域来自"], cites: ["引用", "被引用"],
+  contradicts: ["反驳", "被反驳"], builds_on: ["基于", "作为基础"], exemplifies: ["例证", "被例证"],
+  categorized_under: ["归类于", "归类"], authored_by: ["作者", "著作"],
+  instance_of: ["实例属于", "实例"],
+};
+const COMPLEXITY_COLOR = { simple: "--n-function", moderate: "--accent-dim", complex: "#c97070" };
+const COMPLEXITIES = ["simple", "moderate", "complex"];
+const THEMES = {
+  "dark-gold": { root: "#0a0a0a", surface: "#111111", elevated: "#1a1a1a", panel: "#141414",
+    text: "#f5f0eb", text2: "#a39787", muted: "#6b5f53", accent: "gold", dark: true },
+  "dark-ocean": { root: "#0a0e14", surface: "#111820", elevated: "#1a222c", panel: "#141c24",
+    text: "#e8edf2", text2: "#87939f", muted: "#536b7a", accent: "ocean", dark: true },
+  "dark-forest": { root: "#0a100a", surface: "#111811", elevated: "#1a241a", panel: "#141c14",
+    text: "#ebf0eb", text2: "#87a38f", muted: "#536b5a", accent: "emerald", dark: true },
+  "dark-rose": { root: "#100a0a", surface: "#181111", elevated: "#221a1a", panel: "#1c1414",
+    text: "#f2e8ea", text2: "#9f8790", muted: "#6b535a", accent: "rose", dark: true },
+  "light-minimal": { root: "#f5f3f0", surface: "#eae7e3", elevated: "#ffffff", panel: "#f0ede9",
+    text: "#1a1a1a", text2: "#6b6b6b", muted: "#a0a0a0", accent: "indigo", dark: false },
+};
+const ACCENTS = {
+  dark: { gold: ["#d4a574", "#c9a96e", "#e8c49a"], ocean: ["#5ba4cf", "#4e93ba", "#7abce0"],
+    emerald: ["#5ea67a", "#4e9468", "#78c492"], rose: ["#cf7a8a", "#b96e7e", "#e094a4"],
+    purple: ["#9b7abf", "#876bb0", "#b494d4"], amber: ["#c9963a", "#b5862e", "#ddb05c"],
+    teal: ["#4aab9a", "#3d9686", "#68c4b4"], silver: ["#a0a8b0", "#8e959c", "#b8bfc6"] },
+  light: { indigo: ["#4a6fa5", "#3d5f8f", "#6088bf"], ocean: ["#3a8ab5", "#2e7aa0", "#55a0cc"],
+    emerald: ["#3a8a5c", "#2e7a4e", "#55a878"], rose: ["#a5566a", "#8f4a5c", "#bf6e82"],
+    purple: ["#6b5a9e", "#5c4d8a", "#8474b5"], amber: ["#9e7a30", "#8a6a28", "#b5923e"],
+    teal: ["#2e8a7a", "#267a6c", "#45a595"], slate: ["#5a6570", "#4e5860", "#6e7a85"] },
+};
+const COMMUNITY_HUES = ["#d4a574", "#5ba4cf", "#5ea67a", "#cf7a8a", "#9b7abf", "#c9963a",
+  "#4aab9a", "#a0a8b0", "#e094a4", "#7abce0", "#78c492", "#866bb0"];
+
+/* ── §A3 状态 ───────────────────────────────────────────────────── */
+const S = {
+  view: "structural",          // structural | domain | knowledge
+  persona: "learn",            // overview | learn | deep
+  detail: "class",             // file | class（默认全量星云，可用「文件」收敛）
+  showFn: true,
+  sel: null,                   // 选中节点 id（唯一详情来源）
+  history: [],
+  focus: null,
+  hover: null,
+  search: { q: "", mode: "fuzzy", results: [], idx: -1 },
+  /* 过滤器只有这四个集合，任何 UI 都直接读写它们（唯一真相源） */
+  hideTypes: new Set(), hideComplex: new Set(), hideLayers: new Set(), hideEdges: new Set(),
+  openDirs: new Set(), domainScroll: 0, domainHeight: 0, domainPanX: 0,
+  domainZoom: 1, domainPanY: 0, domainVer: 0,
+  /* 点击模式：normal = 选中 + 高亮邻域；path = 依次点节点连成路径 */
+  clickMode: "normal", pathNodes: [],
+  interact: "grab",            // grab（左键拖动旋转）| select（直接拖节点/球）
+  /* 物理动效开关（上万节点会自动关掉，见 stepPhysics） */
+  phys: true,
+  /* 领域图：折叠的模块/文件夹（id → true）、模块手动偏移（id → {x,y}） */
+  domainCollapsed: {}, groupOff: {}, layerOff: {},
+  side: "open",                // open | min（右侧详情栏收起）
+  modOff: {}, sphereAlpha: 0.14,
+  trace: null,                 // { id, up, down, chain }
+  pathFrom: null, pathTo: null, pathResult: null, pathType: "all", pathSuggest: null,
+  diff: false,
+  tour: { active: false, step: 0 },
+  code: { open: false, id: null, expanded: false, lesson: -1 },
+  tab: "info",                 // info | files
+  mtab: "graph",               // graph | info | files（移动端）
+  activeLayer: null,
+  activeDomain: null,
+  activeCommunity: null,
+  theme: { preset: "dark-gold", accent: "gold", font: "serif" },
+  lang: "zh",
+  onboard: false, obStep: 0,
+  help: false, path: false,
+  menu: null,
+  derived: {},
+};
+S.code.showAll = false;

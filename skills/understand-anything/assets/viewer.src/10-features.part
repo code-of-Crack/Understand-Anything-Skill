@@ -1,0 +1,543 @@
+
+/* ── §H1 搜索（唯一搜索实现：模糊 + 语义两种打分） ──────────────── */
+const SYNONYMS = {
+  "认证": ["auth", "login", "token", "session", "user", "jwt"],
+  "登录": ["login", "auth", "signin", "session"],
+  "配置": ["config", "setting", "env", "option", "conf"],
+  "缓存": ["cache", "redis", "memo", "store"],
+  "支付": ["pay", "billing", "order", "checkout"],
+  "数据库": ["db", "database", "sql", "model", "schema", "table"],
+  "接口": ["api", "endpoint", "route", "controller", "handler"],
+  "日志": ["log", "logger", "trace", "monitor"],
+  "测试": ["test", "spec", "mock", "assert"],
+  "权限": ["permission", "role", "acl", "authz", "policy"],
+  "消息": ["message", "queue", "event", "kafka", "mq", "topic"],
+  "调度": ["cron", "schedule", "job", "task", "worker"],
+  "路由": ["route", "router", "path", "url"],
+  "错误": ["error", "exception", "fail", "catch"],
+  "文件": ["file", "path", "fs", "storage", "upload"],
+  "扫描": ["scan", "crawl", "walk", "discover", "index"],
+  "项目": ["project", "repo", "workspace", "root"],
+  "入口": ["main", "entry", "cli", "app", "start"],
+  "管道": ["pipeline", "stage", "step", "flow"],
+  "编排": ["orchestrat", "pipeline", "sequence", "stage"],
+  "校验": ["validate", "check", "verify", "assert", "schema"],
+  "分析": ["analy", "parse", "inspect", "resolve"],
+  "生成": ["build", "generate", "render", "emit", "assemble"],
+  "文档": ["doc", "readme", "markdown", "guide"],
+  "模块": ["module", "package", "component", "unit"],
+  "依赖": ["depend", "import", "graph", "edge"],
+  "符号": ["symbol", "function", "class", "def"],
+};
+/* 中文问句常带修饰词（"扫描项目"），很少精确等于某个 SYNONYMS key。
+   退一步用「包含哪个 key」展开同义词，中文语义搜索才不会整片 0 命中。 */
+function synonymsFor(q) {
+  const key = String(q || "").trim().toLowerCase();
+  const out = new Set();
+  if (!key) return [];
+  for (const w of SYNONYMS[key] || []) out.add(w);
+  for (const k of Object.keys(SYNONYMS)) if (key.includes(k)) for (const w of SYNONYMS[k]) out.add(w);
+  for (const w of key.split(/[\s_\-/]+/)) if (w) out.add(w);
+  return [...out];
+}
+function subsequence(needle, hay) {
+  let i = 0;
+  for (const ch of hay) if (ch === needle[i]) i++;
+  return i === needle.length;
+}
+function scoreNode(node, q) {
+  q = String(q || "").trim().toLowerCase();
+  if (!q) return 0;
+  const name = String(node.name || node.id || "").toLowerCase();
+  const path = String(node.filePath || "").toLowerCase();
+  const summary = String(node.summary || "").toLowerCase();
+  const tags = (node.tags || []).join(" ").toLowerCase();
+  let score = 0;
+  if (name === q) score = 100;
+  else if (name.startsWith(q)) score = 90;
+  else if (new RegExp("\\b" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).test(name)) score = 85;
+  else if (name.includes(q)) score = 78;
+  else if (tags.includes(q)) score = 62;
+  else if (path.includes(q)) score = 54;
+  else if (summary.includes(q)) score = 44;
+  else if (q.length >= 2 && subsequence(q, name)) score = 32;
+  else if (q.length >= 3 && subsequence(q, path)) score = 18;
+  if (score && S.search.mode === "semantic") {
+    if (summary.includes(q) && name.includes(q)) score += 10;
+    if (tags.includes(q)) score += 6;
+    score += Math.min(12, (D.byNode.get(node.id) || []).length);
+  }
+  return score;
+}
+function semanticScore(node, q) {
+  const key = String(q || "").trim().toLowerCase();
+  const words = synonymsFor(q);
+  const name = String(node.name || "").toLowerCase();
+  const summary = String(node.summary || "").toLowerCase();
+  const tags = (node.tags || []).join(" ").toLowerCase();
+  const path = String(node.filePath || "").toLowerCase();
+  let score = 0;
+  for (const w of words) {
+    if (name.includes(w)) score += 34;
+    if (tags.includes(w)) score += 18;
+    if (path.includes(w)) score += 10;
+    if (summary.includes(w)) score += 9;
+  }
+  if (name === key) score += 60;
+  return Math.min(100, score);
+}
+function runSearch(q) {
+  S.search.q = q;
+  S.search.idx = -1;
+  if (!q.trim()) { S.search.results = []; return; }
+  const scorer = S.search.mode === "semantic" ? semanticScore : scoreNode;
+  S.search.results = D.nodes
+    .map(node => ({ node, score: scorer(node, q) }))
+    .filter(r => r.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 24);
+}
+function openSearchResult(i) {
+  const r = S.search.results[i];
+  if (!r) return;
+  selectNode(r.node.id);
+  S.search.q = "";
+  S.search.results = [];
+  $("search").value = "";
+  sync();
+}
+
+/* ── §H2 筛选面板（唯一筛选入口） ───────────────────────────────── */
+function renderMenus() {
+  const root = $("menuRoot");
+  if (!S.menu) { root.innerHTML = ""; return; }
+  const anchor = S.menu === "filter" ? $("filterBtn") : S.menu === "export" ? $("exportBtn") : $("themeBtn");
+  const r = anchor.getBoundingClientRect();
+  let html = "";
+  if (S.menu === "filter") {
+    const types = [...D.typeCounts.keys()].sort((a, b) => D.typeCounts.get(b) - D.typeCounts.get(a));
+    html = `
+      <div class="mt">${esc(t("nodeTypes"))}</div>
+      <div style="max-height:230px;overflow:auto">
+      ${types.map(x => `<button class="mi ${S.hideTypes.has(x) ? "" : "on"}" data-ftype="${esc(x)}">
+        <span class="cbx">✓</span><i class="dot" style="background:${typeColor(x)};color:${typeColor(x)}"></i>
+        <span style="flex:1">${esc(typeLabel(x) || x)}</span>
+        <span class="ct mono" style="color:var(--muted)">${D.typeCounts.get(x)}</span></button>`).join("")}
+      </div>
+      <div class="sep"></div><div class="mt">${esc(t("complexityDist"))}</div>
+      ${COMPLEXITIES.map(c => `<button class="mi ${S.hideComplex.has(c) ? "" : "on"}" data-fcompl="${c}">
+        <span class="cbx">✓</span><span style="flex:1">${esc(t(c))}</span>
+        <span class="ct mono" style="color:var(--muted)">${D.complCounts.get(c) || 0}</span></button>`).join("")}
+      <div class="sep"></div><div class="mt">${esc(t("layers"))}</div>
+      ${D.layers.map(l => `<button class="mi ${S.hideLayers.has(l.id) ? "" : "on"}" data-flayer="${esc(l.id)}">
+        <span class="cbx">✓</span><i class="dot" style="background:${LAYER_COLOR(l.id)};color:${LAYER_COLOR(l.id)}"></i>
+        <span style="flex:1">${esc(l.name)}</span>
+        <span class="ct mono" style="color:var(--muted)">${(l.nodeIds || []).length}</span></button>`).join("")}
+      <div class="sep"></div><div class="mt">${esc(t("edgeCategories"))}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
+      ${Object.keys(EDGE_CATEGORY).map(c => `<button class="mi ${S.hideEdges.has(c) ? "" : "on"}" data-fedge="${c}">
+        <span class="cbx">✓</span><i class="dot" style="background:${EDGE_COLOR[c]};color:${EDGE_COLOR[c]}"></i><span style="flex:1">${esc(EDGE_CAT_LABEL[c] || c)}</span></button>`).join("")}
+      </div>
+      <div class="sep"></div>
+      <button class="btn sm" data-act="resetFilters" style="width:100%">${esc(t("resetAll"))}</button>`;
+  } else if (S.menu === "export") {
+    html = `
+      <div class="mt">${esc(t("export"))}</div>
+      <button class="mi" data-act="exportPng">${esc(t("exportPng"))}<span style="margin-left:auto;color:var(--muted)" class="mono">PNG</span></button>
+      <button class="mi" data-act="exportSvg">${esc(t("exportSvg"))}<span style="margin-left:auto;color:var(--muted)" class="mono">SVG</span></button>
+      <button class="mi" data-act="exportJson">${esc(t("exportJson"))}<span style="margin-left:auto;color:var(--muted)" class="mono">JSON</span></button>`;
+  } else {
+    const dark = THEMES[S.theme.preset].dark;
+    const accents = ACCENTS[dark ? "dark" : "light"];
+    html = `
+      <div class="mt">${esc(t("theme"))}</div>
+      ${Object.keys(THEMES).map(k => `<button class="mi ${S.theme.preset === k ? "on" : ""}" data-preset="${k}">
+        <span style="display:flex;gap:3px">
+        ${[THEMES[k].root, THEMES[k].surface, ACCENTS[THEMES[k].dark ? "dark" : "light"][THEMES[k].accent][0]]
+          .map(c => `<i style="width:10px;height:10px;border-radius:50%;background:${c};border:1px solid var(--border2);display:block"></i>`).join("")}
+        </span>
+        <span style="flex:1">${esc(t({ "dark-gold": "darkGold", "dark-ocean": "darkOcean", "dark-forest": "darkForest", "dark-rose": "darkRose", "light-minimal": "lightMinimal" }[k]))}</span>
+        ${S.theme.preset === k ? '<span style="color:var(--accent)">✓</span>' : ""}</button>`).join("")}
+      <div class="sep"></div><div class="mt">${esc(t("accentColor"))}</div>
+      <div class="swatches">${Object.keys(accents).map(k => `<button class="sw ${S.theme.accent === k ? "on" : ""}"
+        data-accent="${k}" title="${k}" style="background:${accents[k][0]}"></button>`).join("")}</div>
+      <div class="mt">${esc(t("headingFont"))}</div>
+      <div class="trow">${[["serif", t("serif")], ["sans", t("sans")], ["mono", t("mono")]]
+        .map(([k, label]) => `<button class="tbtn ${S.theme.font === k ? "on" : ""}" data-font="${k}"
+          style="font-family:${k === "serif" ? "var(--font-serif)" : k === "sans" ? "var(--font-sans)" : "var(--font-mono)"}">${esc(label)}</button>`).join("")}</div>`;
+  }
+  root.innerHTML = '<div class="menu" style="top:' + (r.bottom + 8) + 'px;right:' +
+    Math.max(8, window.innerWidth - r.right) + 'px">' + html + "</div>";
+}
+function applyTheme() {
+  const th = THEMES[S.theme.preset] || THEMES["dark-gold"];
+  const dark = th.dark;
+  const acc = (ACCENTS[dark ? "dark" : "light"][S.theme.accent] || ACCENTS.dark.gold);
+  const rs = document.documentElement.style;
+  rs.setProperty("--root", th.root);
+  rs.setProperty("--surface", th.surface);
+  rs.setProperty("--elevated", th.elevated);
+  rs.setProperty("--panel", th.panel);
+  rs.setProperty("--text", th.text);
+  rs.setProperty("--text2", th.text2);
+  rs.setProperty("--muted", th.muted);
+  rs.setProperty("--accent", acc[0]);
+  rs.setProperty("--accent-dim", acc[1]);
+  rs.setProperty("--accent-bright", acc[2]);
+  const rgb = acc[0].replace("#", "").match(/../g).map(h => parseInt(h, 16)).join(",");
+  rs.setProperty("--border", `rgba(${rgb},.12)`);
+  rs.setProperty("--border2", `rgba(${rgb},.25)`);
+  rs.setProperty("--glow", `rgba(${rgb},.15)`);
+  rs.setProperty("--glow-s", `rgba(${rgb},.4)`);
+  rs.setProperty("--edge", `rgba(${rgb},.30)`);
+  rs.setProperty("--dotc", `rgba(${rgb},.15)`);
+  rs.setProperty("--glass", dark ? "rgba(20,20,20,.8)" : "rgba(255,255,255,.8)");
+  rs.setProperty("--glass-h", dark ? "rgba(20,20,20,.95)" : "rgba(255,255,255,.95)");
+  rs.setProperty("--font-heading",
+    S.theme.font === "serif" ? "var(--font-serif)" : S.theme.font === "sans" ? "var(--font-sans)" : "var(--font-mono)");
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.documentElement.style.colorScheme = dark ? "dark" : "light";
+  try { localStorage.setItem("ua-theme", JSON.stringify(S.theme)); } catch (e) {}
+}
+
+/* ── §H3 路径查找（BFS，全图无向） ──────────────────────────────── */
+function findPath(fromId, toId) {
+  if (!fromId || !toId || fromId === toId) return null;
+  const adj = new Map();
+  for (const e of D.edges) {
+    if (!adj.has(e.source)) adj.set(e.source, []);
+    if (!adj.has(e.target)) adj.set(e.target, []);
+    adj.get(e.source).push({ id: e.target, type: e.type });
+    adj.get(e.target).push({ id: e.source, type: e.type });
+  }
+  const queue = [{ id: fromId, path: [fromId], types: [] }];
+  const seen = new Set([fromId]);
+  while (queue.length) {
+    const cur = queue.shift();
+    if (cur.id === toId) return { path: cur.path, types: cur.types };
+    for (const nb of adj.get(cur.id) || []) {
+      if (seen.has(nb.id)) continue;
+      seen.add(nb.id);
+      queue.push({ id: nb.id, path: [...cur.path, nb.id], types: [...cur.types, nb.type] });
+    }
+  }
+  return { path: [], types: [] };
+}
+/* 路径弹窗：可输入 + 模糊匹配 + 类型筛选（不再是一长串 select） */
+function pathModalHtml() {
+  const p = S.pathResult;
+  const typeChips = [["all", t("allTypes")], ["file", t("files")], ["class", t("classes")], ["function", t("fn")]];
+  let body = `<label class="klabel">${esc(t("fromNode"))}</label>
+    ${pathFieldHtml("pathFrom", t("pathSearchPh"))}
+    <label class="klabel" style="margin-top:12px">${esc(t("toNode"))}</label>
+    ${pathFieldHtml("pathTo", t("pathSearchPh"))}
+    <div class="pflt">${typeChips.map(([k, label]) =>
+      `<button data-ptype="${k}" class="${S.pathType === k ? "on" : ""}">${esc(label)}</button>`).join("")}</div>
+    <div class="sub" style="margin-bottom:10px">${esc(t("pathHint"))}</div>`;
+  if (p) {
+    if (!p.path.length) body += `<div class="noPath">⚠ ${esc(t("noPath"))}</div>`;
+    else body += `<div style="margin:10px 0 6px;font-size:12px;color:var(--n-function)">
+        ✓ ${esc(t("pathFound"))} (${p.path.length})</div>
+      <div class="pathlist">${p.path.map((id, i) => {
+        const n = D.byId.get(id) || {};
+        return `<div class="pnode" data-node="${esc(id)}"><span class="no">${i + 1}</span>
+          <span class="nm">${esc(n.name || id)}</span>
+          <span class="ty">${esc(typeLabel(n.type) || n.type)}</span></div>
+          ${i < p.path.length - 1 ? `<div class="parrow">↓ <span style="font-size:9px;letter-spacing:.06em">${esc(p.types[i] || "")}</span></div>` : ""}`;
+      }).join("")}</div>`;
+  }
+  return `<div class="modal" data-modal="path"><div class="modal-card" style="max-width:620px">
+    <div class="modal-head"><h3>${esc(t("pathFinder"))}</h3>
+      <button class="ic" data-act="closePath" style="width:26px;height:26px;border-radius:6px;color:var(--muted)">✕</button></div>
+    <div class="modal-body">${body}</div>
+    <div class="modal-foot">
+      <button class="btn" data-act="closePath" style="width:auto">${esc(t("close"))}</button>
+      <button class="btn acc" data-act="doPath" style="width:auto"
+        ${!S.pathFrom || !S.pathTo || S.pathFrom === S.pathTo ? "disabled" : ""}>${esc(t("searchPath"))}</button>
+    </div></div></div>`;
+}
+function pathFieldHtml(id, ph) {
+  const cur = id === "pathFrom" ? S.pathFrom : S.pathTo;
+  const n = cur ? D.byId.get(cur) : null;
+  return `<div class="pfield">
+    <input id="${id}" autocomplete="off" spellcheck="false" placeholder="${esc(ph)}"
+      value="${n ? esc(n.name || n.id) : ""}">
+    ${n ? `<span class="picked">${esc(typeLabel(n.type) || n.type)}</span>` : ""}
+    <div class="psug" id="${id}Sug"></div></div>`;
+}
+/* 同一套 scoreNode 打分：按名称/路径/标签模糊命中；类型筛选只是先收窄候选池 */
+function pathMatches(q, type) {
+  const pool = D.nodes.filter(n => {
+    if (type === "all") return true;
+    if (type === "function") return n.type === "function";
+    if (type === "class") return n.type === "class";
+    if (type === "file") return MODULE_TYPES.includes(n.type);
+    return n.type === type;
+  });
+  if (!q) return pool.slice(0, 8).sort((a, b) => (b.filePath ? 0 : 1) - (a.filePath ? 0 : 1));
+  return pool.map(n => ({ n, s: scoreNode(n, q) }))
+    .filter(x => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 8).map(x => x.n);
+}
+function pickPathNode(which, id) {
+  if (which === "pathFrom") S.pathFrom = id; else S.pathTo = id;
+  S.pathResult = null;
+  renderModal();
+}
+function wirePathInputs() {
+  for (const which of ["pathFrom", "pathTo"]) {
+    const inp = $(which), box = $(which + "Sug");
+    if (!inp || !box) continue;
+    inp.oninput = () => {
+      if (which === "pathFrom") S.pathFrom = null; else S.pathTo = null;
+      const list = pathMatches(inp.value.trim(), S.pathType);
+      if (!list.length) { box.classList.remove("on"); box.innerHTML = ""; return; }
+      box.classList.add("on");
+      box.innerHTML = list.map(n => `<button data-pick="${which}" data-id="${esc(n.id)}">${esc(n.name || n.id)}
+        <span class="p-ty">${esc(typeLabel(n.type) || n.type)}</span></button>`).join("");
+      for (const b of box.querySelectorAll("[data-pick]")) b.onclick = () => pickPathNode(b.dataset.pick, b.dataset.id);
+    };
+    inp.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        const first = box.querySelector("[data-id]");
+        if (first) { e.preventDefault(); pickPathNode(which, first.dataset.id); }
+      } else if (e.key === "Escape") { box.classList.remove("on"); inp.blur(); }
+    };
+    inp.onfocus = () => { if (box.innerHTML) box.classList.add("on"); };
+    inp.onblur = () => setTimeout(() => box.classList.remove("on"), 160);
+  }
+  for (const b of document.querySelectorAll("[data-ptype]")) {
+    b.onclick = () => { S.pathType = b.dataset.ptype; S.pathResult = null; renderModal(); };
+  }
+}function helpModalHtml() {
+  const rows = [
+    [t("general"), [["?", t("help")], ["/", t("focusSearch")], ["Esc", t("escapeDesc")]]],
+    [t("navigation"), [["↑ ↓", t("searchHint")]]],
+    [t("tourSec"), [["← →", t("nextStep") + " / " + t("prevStep")], ["Esc", t("exitTour")]]],
+    [t("viewSec"), [["D", t("toggleDiff")], ["F", t("toggleFilter")], ["E", t("toggleExport")],
+      ["P", t("openPathFinder")]]],
+  ];
+  return `<div class="modal" data-modal="help"><div class="modal-card" style="max-width:520px">
+    <div class="modal-head"><h3>${esc(t("help"))}</h3>
+      <button class="ic" data-act="closeHelp" style="width:26px;height:26px;border-radius:6px;color:var(--muted)">✕</button></div>
+    <div class="modal-body">
+      ${rows.map(([sec, list]) => `<div class="ksec">${esc(sec)}</div>
+        ${list.map(([k, d]) => `<div class="kk"><span class="kbd">${esc(k)}</span><span class="d">${esc(d)}</span></div>`).join("")}`).join("")}
+      <div class="sub" style="margin-top:14px">${esc(t("toggleHint"))} · ${esc(t("closeHint"))}</div>
+    </div></div></div>`;
+}
+function renderModal() {
+  const root = $("modalRoot");
+  if (S.path) { root.innerHTML = pathModalHtml(); wirePathInputs(); }
+  else if (S.help) root.innerHTML = helpModalHtml();
+  else root.innerHTML = "";
+}
+/* ── §H4 导出（PNG / SVG / JSON） ───────────────────────────────── */
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+function exportBase() { return (GRAPH.project && GRAPH.project.name) || "knowledge-graph"; }
+function exportPng() {
+  try {
+    const url = scene.toDataURL("image/png");
+    const a = document.createElement("a");
+    a.href = url; a.download = exportBase() + "-export.png";
+    document.body.appendChild(a); a.click(); a.remove();
+    toast(t("exportDone"));
+  } catch (e) { toast("PNG export failed: " + e.message); }
+  S.menu = null; sync();
+}
+function exportSvg() {
+  const list = visibleNodes().filter(n => Number.isFinite(n.sx));
+  if (!list.length) { toast(t("notReady")); return; }
+  let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (const n of list) {
+    const r = nodeRadius(n) * clamp(n.scale, 0.4, 2.4) + 40;
+    minX = Math.min(minX, n.sx - r); maxX = Math.max(maxX, n.sx + r);
+    minY = Math.min(minY, n.sy - r); maxY = Math.max(maxY, n.sy + r);
+  }
+  const pad = 40, w = Math.ceil(maxX - minX + pad * 2), h = Math.ceil(maxY - minY + pad * 2);
+  const ox = -minX + pad, oy = -minY + pad;
+  const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
+    `<rect width="100%" height="100%" fill="#0a0a0a"/>`];
+  for (const e of D.edges) {
+    if (!edgeVisible(e)) continue;
+    const a = D.byId.get(e.source), b = D.byId.get(e.target);
+    if (!Number.isFinite(a.sx) || !Number.isFinite(b.sx)) continue;
+    parts.push(`<line x1="${(a.sx + ox).toFixed(1)}" y1="${(a.sy + oy).toFixed(1)}" x2="${(b.sx + ox).toFixed(1)}" y2="${(b.sy + oy).toFixed(1)}" stroke="rgba(212,165,116,.3)" stroke-width="1"/>`);
+  }
+  for (const n of list) {
+    const r = nodeRadius(n) * clamp(n.scale, 0.4, 2.4);
+    parts.push(`<circle cx="${(n.sx + ox).toFixed(1)}" cy="${(n.sy + oy).toFixed(1)}" r="${r.toFixed(1)}" fill="${typeColor(n.type)}"/>`);
+    if (n.scale > 0.45) parts.push(`<text x="${(n.sx + ox + r + 4).toFixed(1)}" y="${(n.sy + oy + 3).toFixed(1)}" fill="#d8d2ca" font-size="10" font-family="sans-serif">${esc(n.name || "")}</text>`);
+  }
+  parts.push("</svg>");
+  download(new Blob([parts.join("")], { type: "image/svg+xml;charset=utf-8" }), exportBase() + "-export.svg");
+  toast(t("exportDone")); S.menu = null; sync();
+}
+function exportJson() {
+  const nodes = D.nodes.filter(isVisible);
+  const keep = new Set(nodes.map(n => n.id));
+  const payload = { ...GRAPH, nodes,
+    edges: D.edges.filter(e => keep.has(e.source) && keep.has(e.target)) };
+  download(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }),
+    exportBase() + "-export.json");
+  toast(t("exportDone")); S.menu = null; sync();
+}
+
+/* ── §H5 导览（唯一播放器逻辑，HUD 与侧栏共用这些函数） ─────────── */
+/* 导览会临时改层级/社区/缩放来聚焦；开始前先存档，结束原样恢复（否则退出后只剩几个文件） */
+let tourBackup = null;
+function startTour(idx) {
+  if (!D.tour.length) { toast(t("noTour")); return; }
+  if (!tourBackup) tourBackup = {
+    activeLayer: S.activeLayer, activeCommunity: S.activeCommunity,
+    zoom: CAM.zoom, sel: S.sel, hideLayers: new Set(S.hideLayers),
+  };
+  S.tour.active = true;
+  S.tour.step = clamp(idx || 0, 0, D.tour.length - 1);
+  S.sel = null;
+  applyTourStep();
+}
+function applyTourStep() {
+  const step = D.tour[S.tour.step];
+  if (!step) return;
+  const first = step.nodeIds.map(id => D.byId.get(id)).filter(Boolean)[0];
+  if (first) {
+    const layer = D.layerOf.get(first.id);
+    if (layer) S.activeLayer = layer;
+    if (S.view === "knowledge" && D.communities.has(first.id))
+      S.activeCommunity = D.communities.get(first.id);
+  }
+  CAM.zoom = clamp(1.15, 0.4, 2.5);
+  sync();
+}
+function tourGo(i) {
+  if (!S.tour.active) return;
+  if (i < 0 || i >= D.tour.length) return;
+  S.tour.step = i;
+  applyTourStep();
+}
+function endTour() {
+  S.tour.active = false; S.tour.step = 0;
+  const bak = tourBackup;
+  if (bak) {
+    S.activeLayer = bak.activeLayer;
+    S.activeCommunity = bak.activeCommunity;
+    S.hideLayers = bak.hideLayers;
+    S.sel = bak.sel;
+    tourBackup = null;
+  }
+  fitView();
+  /* fitView 会重算缩放，恢复要在它之后再盖回去 */
+  if (bak) CAM.zoom = CAMT.zoom = clamp(bak.zoom, 0.3, 4);
+  sync();
+}
+
+/* ── §H6 新手引导（首次访问；不再显示写入 localStorage） ────────── */
+const ONBOARD_STEPS = [
+  { zh: ["欢迎进入知识图", "你看到的圆点和连线，是 Understand-Anything 从这份项目里抽出来的实体和关系。节点可以是文件、类、函数，也可以是知识 wiki 里的概念、实体或论断。", "5 步以内带你过完核心操作"],
+    en: ["Welcome to the knowledge graph", "The dots and lines are entities and relations extracted from this project. A node can be a file, class or function from the code — or a concept, entity or claim from a knowledge wiki.", "Five steps to cover the core operations"] },
+  { zh: ["顶部三个视图", "结构图看依赖关系（3D 星云，可拖拽旋转）· 领域图看业务步骤 · 知识图按社区聚类看内聚程度。每个视图回答一种不同的问法。", "切视图前先想清楚自己在问什么"],
+    en: ["Three views at the top", "Structural shows dependencies (3D cloud, drag to orbit) · Domain shows business steps · Knowledge clusters everything into communities. Each answers a different question.", "Decide what you're asking before you switch"] },
+  { zh: ["搜索 + 点节点", "搜索框可选「模糊」或「语义」：语义模式会展开同义词（比如「认证」→ auth / login / token / session）。点任意节点，右侧出现摘要、语言概念、邻居与源码。", "搜索高亮居中，点节点高亮邻居边"],
+    en: ["Search + click a node", "Search supports fuzzy and semantic modes — semantic expands synonyms (auth → login / token / session). Click any node and the right panel shows summary, language notes, neighbors and source.", "Search centers and highlights; click highlights edges"] },
+  { zh: ["筛选 + 导览", "顶栏「筛选」按类型 / 复杂度 / 层级 / 边类别过滤；右侧「学习」面板列出项目导览，逐步带你走一条预设路线。", "节点太密看不清就筛选，没头绪就启导览"],
+    en: ["Filter + project tour", "Filter narrows by type / complexity / layer / edge category. The Learn panel lists the project tour and walks you through a preset path.", "Filter when it's too dense; start a tour when lost"] },
+  { zh: ["更多隐藏功能", "顶栏还有导出（PNG / SVG / JSON）、路径查找（两个节点间最短依赖路径）、主题（5 套配色 + 8 种强调色 + 3 种标题字体）。按 ? 看完整快捷键。", "需要时再展开，不要一次记完"],
+    en: ["More hidden features", "The top bar also has Export (PNG / SVG / JSON), Path Finder (shortest dependency path between two nodes) and Theme (5 presets, 8 accents, 3 heading fonts). Press ? for shortcuts.", "Expand them when you need them"] },
+];
+function obStepData(i) {
+  const s = ONBOARD_STEPS[i];
+  return { title: s[S.lang][0], body: s[S.lang][1], hint: s[S.lang][2] };
+}
+function renderOnboard() {
+  const el = $("onboard");
+  if (!S.onboard) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  el.classList.remove("hidden");
+  const d = obStepData(S.obStep), total = ONBOARD_STEPS.length;
+  el.innerHTML = `<div class="obcard" role="dialog" aria-modal="true">
+    <div class="kicker">0${S.obStep + 1} / 0${total} <i></i> UNDERSTAND-ANYTHING · GET STARTED</div>
+    <h2>${esc(d.title)}</h2>
+    <div class="body">${esc(d.body)}</div>
+    <div class="hint">${esc(d.hint)}</div>
+    <div class="dots">${ONBOARD_STEPS.map((_, i) =>
+      `<i class="${i === S.obStep ? "on" : ""}"></i>`).join("")}</div>
+    <div class="obbtns">
+      <button class="obbtn" data-act="obDismiss">${esc(t("onboardDismiss"))}</button>
+      <span class="grow"></span>
+      ${S.obStep > 0 ? `<button class="obbtn" data-act="obPrev">${esc(t("onboardPrev"))}</button>` : ""}
+      ${S.obStep < total - 1
+        ? `<button class="obbtn primary" data-act="obNext">${esc(t("onboardNext"))}</button>`
+        : `<button class="obbtn primary" data-act="obDismiss">${esc(t("onboardFinish"))}</button>`}
+    </div></div>`;
+}
+function dismissOnboard(persist) {
+  S.onboard = false;
+  if (persist) { try { localStorage.setItem("ua-onboarding-dismissed-v1", "1"); } catch (e) {} }
+  sync();
+}
+function maybeOnboard() {
+  let seen = false;
+  try { seen = localStorage.getItem("ua-onboarding-dismissed-v1") === "1"; } catch (e) {}
+  if (!seen) { S.onboard = true; S.obStep = 0; }
+}
+
+/* ── §X 自定义 tooltip：所有带 title 的按钮/图标统一浮层显示，移开即消失 ──
+   原生 title 有 1s 延迟且不能控制位置；这里接管后按下/滚动/移出立刻收起。 */
+function bindTooltips() {
+  if (!document.getElementById("tipLayer")) {
+    const d = document.createElement("div");
+    d.id = "tipLayer"; d.setAttribute("role", "tooltip");
+    document.body.appendChild(d);
+  }
+  const tip = () => document.getElementById("tipLayer");
+  let cur = null;
+  const place = el => {
+    const t = tip(), r = el.getBoundingClientRect();
+    t.classList.add("on");
+    const tw = t.offsetWidth, th = t.offsetHeight;
+    let x = r.left + r.width / 2 - tw / 2;
+    let y = r.bottom + 7;
+    if (y + th > innerHeight - 6) y = r.top - th - 7;
+    x = Math.max(6, Math.min(innerWidth - tw - 6, x));
+    t.style.transform = "translate(" + Math.round(x) + "px," + Math.round(Math.max(6, y)) + "px)";
+  };
+  const show = el => {
+    const text = el.getAttribute("title");
+    if (!text) return;
+    el.dataset.tip = text;
+    /* 先摘掉原生 title，避免系统 tooltip 和自绘浮层同时出现 */
+    el.removeAttribute("title");
+    cur = el;
+    tip().textContent = text;
+    place(el);
+  };
+  const hide = () => {
+    if (cur && cur.dataset.tip && !cur.hasAttribute("title")) cur.setAttribute("title", cur.dataset.tip);
+    cur = null;
+    tip().classList.remove("on");
+  };
+  document.addEventListener("pointerover", ev => {
+    const el = ev.target && ev.target.closest ? ev.target.closest("[title]") : null;
+    if (!el) { if (cur && !ev.target.closest("#tipLayer")) hide(); return; }
+    if (el !== cur) { hide(); show(el); }
+  });
+  document.addEventListener("pointerout", ev => {
+    if (!cur) return;
+    const el = ev.target && ev.target.closest ? ev.target.closest("[title]") : null;
+    if (el === cur && !(ev.relatedTarget && cur.contains(ev.relatedTarget))) hide();
+    else if (!ev.relatedTarget) hide();
+  });
+  document.addEventListener("mousedown", hide, true);
+  document.addEventListener("wheel", hide, { capture: true, passive: true });
+  document.addEventListener("keydown", hide, true);
+  /* 真浏览器才有 window 级事件；测试 shim 里跳过 */
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+  }
+}

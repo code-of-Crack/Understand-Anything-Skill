@@ -1,0 +1,12 @@
+{
+  "name": "ua-demo",
+  "version": "0.1.0",
+  "description": "流水线验证用的小型多语言仓库",
+  "type": "module",
+  "dependencies": {
+    "react": "^18.3.0"
+  },
+  "devDependencies": {
+    "vite": "^5.0.0"
+  }
+}

@@ -1,0 +1,121 @@
+{
+  "project": {
+    "name": "ua-demo",
+    "description": "多语言小仓库，用于验证 Understand Anything 的扫描、符号提取、分层与导览全链路"
+  },
+  "nodes": {
+    "document:README.md": {
+      "summary": "仓库说明书：说明演示项目的三个语言分区（src 前端、pkg 核心、main.go 入口）以及验证目标。",
+      "tags": ["文档", "入门"]
+    },
+    "config:package.json": {
+      "summary": "Node 侧清单：声明 ESM 模块、React 运行时依赖与 Vite 构建工具，前端的依赖边界由此确定。",
+      "tags": ["配置", "前端", "构建"]
+    },
+    "file:src/index.ts": {
+      "summary": "前端启动入口：装配应用实例并挂到 #root，是浏览器侧唯一的执行起点。",
+      "tags": ["入口", "前端", "启动"]
+    },
+    "function:src/index.ts:main": {
+      "summary": "启动函数：调用 createApp 创建实例、打一条启动日志、再执行 mount 挂载。",
+      "tags": ["入口", "启动"]
+    },
+    "file:src/app.ts": {
+      "summary": "应用装配层：定义 App 类并暴露 createApp 工厂，把「创建」与「挂载」两件事拆开，方便测试替换。",
+      "tags": ["装配", "前端", "工厂"]
+    },
+    "class:src/app.ts:App": {
+      "summary": "持有应用名并负责把格式化后的内容写入指定 DOM 节点的根组件。",
+      "tags": ["组件", "DOM"]
+    },
+    "function:src/app.ts:createApp": {
+      "summary": "工厂函数：返回一个用固定名称构造好的 App 实例，调用方不需要知道构造细节。",
+      "tags": ["工厂", "依赖注入"]
+    },
+    "file:src/utils.ts": {
+      "summary": "前端工具集：只放无状态的字符串与日志辅助函数，被 app 与 index 共同依赖。",
+      "tags": ["工具", "纯函数"]
+    },
+    "function:src/utils.ts:log": {
+      "summary": "统一日志出口：加 [demo] 前缀后转发到 console，方便后续替换成真实日志器。",
+      "tags": ["日志", "工具"]
+    },
+    "function:src/utils.ts:formatName": {
+      "summary": "把名称去空白并转大写，是 UI 展示前的最后一道格式化。",
+      "tags": ["格式化", "纯函数"]
+    },
+    "file:pkg/core.py": {
+      "summary": "Python 核心逻辑：用 Greeter 类封装问候语生成，并依赖 util 里的 slugify 做归一化。",
+      "tags": ["核心", "Python", "领域逻辑"]
+    },
+    "class:pkg/core.py:Greeter": {
+      "summary": "问候者：构造时保存名称，greet 时先 slugify 再拼装成句，是这块域逻辑的中心。",
+      "tags": ["领域对象", "Python"]
+    },
+    "function:pkg/core.py:run": {
+      "summary": "便捷入口：直接构造 Greeter 并返回问候语，给不想持有实例的调用方使用。",
+      "tags": ["入口", "便捷函数"]
+    },
+    "file:pkg/util.py": {
+      "summary": "Python 工具模块：只提供 slugify 这一个纯函数，无内部依赖。",
+      "tags": ["工具", "纯函数"]
+    },
+    "function:pkg/util.py:slugify": {
+      "summary": "把任意字符串转成小写短横线风格，供其他模块生成稳定标识。",
+      "tags": ["格式化", "纯函数"]
+    },
+    "file:main.go": {
+      "summary": "Go 命令行入口：读取 internal/greet 包的 Hello 并打印，是整个仓库的进程起点。",
+      "tags": ["入口", "Go", "CLI"]
+    },
+    "function:main.go:main": {
+      "summary": "进程主函数：把演示名传给 greet.Hello 并输出结果。",
+      "tags": ["入口", "启动"]
+    },
+    "file:internal/greet/greet.go": {
+      "summary": "内部问候包：对外只暴露 Hello 一个函数，体现 Go 的 internal 可见性边界。",
+      "tags": ["库", "Go", "internal"]
+    },
+    "function:internal/greet/greet.go:Hello": {
+      "summary": "把调用方传入的名称拼成问候语返回，是跨包依赖的落点。",
+      "tags": ["API", "纯函数"]
+    }
+  },
+  "layers": [
+    { "id": "ui", "name": "UI / 前端层", "description": "浏览器侧启动、装配与工具" },
+    { "id": "service", "name": "业务服务层", "description": "领域逻辑与包边界" },
+    { "id": "other", "name": "其他", "description": "清单与文档" }
+  ],
+  "tour": [
+    {
+      "order": 1,
+      "title": "项目概览",
+      "description": "先读 README，建立三种语言分区的边界感。",
+      "nodeIds": ["document:README.md"]
+    },
+    {
+      "order": 2,
+      "title": "前端启动链",
+      "description": "从 index.ts 进入，看 createApp 如何把装配与挂载拆开。",
+      "nodeIds": ["file:src/index.ts", "file:src/app.ts"]
+    },
+    {
+      "order": 3,
+      "title": "前端工具边界",
+      "description": "utils.ts 只保留无状态函数，被上面两层共享。",
+      "nodeIds": ["file:src/utils.ts"]
+    },
+    {
+      "order": 4,
+      "title": "Python 领域逻辑",
+      "description": "core.py 用 Greeter 封装规则，再下沉到 util.slugify 做归一化。",
+      "nodeIds": ["file:pkg/core.py", "file:pkg/util.py"]
+    },
+    {
+      "order": 5,
+      "title": "Go 进程入口",
+      "description": "main.go 只做装配，真正的问候逻辑被锁在 internal 包里。",
+      "nodeIds": ["file:main.go", "file:internal/greet/greet.go"]
+    }
+  ]
+}

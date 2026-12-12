@@ -1,0 +1,361 @@
+
+/* ── §I1 事件委托（唯一事件入口） ───────────────────────────────── */
+function closest(el, sel) { return el && el.closest ? el.closest(sel) : null; }
+function bindDelegates() {
+  document.addEventListener("click", ev => {
+    const menuBtn = closest(ev.target, "#filterBtn,#exportBtn,#themeBtn");
+    if (menuBtn) {
+      const key = menuBtn.id === "filterBtn" ? "filter" : menuBtn.id === "exportBtn" ? "export" : "theme";
+      S.menu = S.menu === key ? null : key;
+      sync(); return;
+    }
+    if (!closest(ev.target, ".menu") && S.menu) { S.menu = null; sync(); }
+
+    /* body/html 上挂着 data-view / data-mtab 这类「全局状态镜像」属性。
+       若不过滤掉，任何冒泡到 body 的点击都会被当成「点了那个属性」提前 return，
+       于是浮层/菜单里的 data-act 按钮全部失灵（真实踩过的坑）。 */
+    const hit = (sel) => {
+      const node = closest(ev.target, sel);
+      return node && node !== document.body && node !== document.documentElement ? node : null;
+    };
+    let el;
+
+    if ((el = hit("[data-persona]"))) { setPersona(el.dataset.persona); return; }
+    if ((el = hit("[data-view]"))) { setView(el.dataset.view); return; }
+    if ((el = hit("[data-detail]"))) { setDetail(el.dataset.detail); return; }
+    if ((el = hit("[data-smode]"))) {
+      S.search.mode = el.dataset.smode; runSearch(S.search.q); sync(); return;
+    }
+    if ((el = hit("[data-sr]"))) { openSearchResult(Number(el.dataset.sr)); return; }
+    if ((el = hit("[data-tab]"))) { S.tab = el.dataset.tab; sync(); return; }
+    if ((el = hit("[data-mtab]"))) { S.mtab = el.dataset.mtab; sync(); return; }
+    if ((el = hit("#fnBtn"))) { S.showFn = !S.showFn; relayout(); sync(); return; }
+    if ((el = hit("#diffBtn")) || (el = hit('[data-act="diffOff"]'))) { toggleDiff(); return; }
+    if ((el = hit("#pathBtn"))) { S.path = true; S.pathResult = null; sync(); return; }
+    if ((el = hit("#langBtn"))) { setLang(S.lang === "zh" ? "en" : "zh"); return; }
+    if ((el = hit("#helpBtn"))) { S.help = true; sync(); return; }
+    if ((el = hit("#searchClear"))) {
+      S.search.q = ""; S.search.results = []; $("search").value = ""; sync(); return;
+    }
+    if ((el = hit("[data-cat]"))) {
+      const cat = el.dataset.cat;
+      const group = CATEGORY_GROUPS.find(g => g.key === cat);
+      const types = group ? group.types : [cat];
+      const allHidden = types.every(x => S.hideTypes.has(x));
+      for (const x of types) { if (allHidden) S.hideTypes.delete(x); else S.hideTypes.add(x); }
+      sync(); return;
+    }
+    if ((el = hit("[data-ftype]"))) {
+      const x = el.dataset.ftype;
+      if (S.hideTypes.has(x)) S.hideTypes.delete(x); else S.hideTypes.add(x);
+      sync(); return;
+    }
+    if ((el = hit("[data-fcompl]"))) {
+      const x = el.dataset.fcompl;
+      if (S.hideComplex.has(x)) S.hideComplex.delete(x); else S.hideComplex.add(x);
+      sync(); return;
+    }
+    if ((el = hit("[data-flayer]"))) {
+      const x = el.dataset.flayer;
+      if (S.hideLayers.has(x)) S.hideLayers.delete(x); else S.hideLayers.add(x);
+      sync(); return;
+    }
+    if ((el = hit("[data-fedge]"))) {
+      const x = el.dataset.fedge;
+      if (S.hideEdges.has(x)) S.hideEdges.delete(x); else S.hideEdges.add(x);
+      sync(); return;
+    }
+    if ((el = hit("[data-preset]"))) {
+      S.theme.preset = el.dataset.preset;
+      S.theme.accent = THEMES[S.theme.preset].accent;
+      applyTheme(); sync(); return;
+    }
+    if ((el = hit("[data-accent]"))) { S.theme.accent = el.dataset.accent; applyTheme(); sync(); return; }
+    if ((el = hit("[data-font]"))) { S.theme.font = el.dataset.font; applyTheme(); sync(); return; }
+    if ((el = hit("[data-tour]"))) {
+      if (S.tour.active) tourGo(Number(el.dataset.tour)); else startTour(Number(el.dataset.tour));
+      return;
+    }
+    if ((el = hit("[data-hist]"))) {
+      const i = Number(el.dataset.hist);
+      const target = S.history[S.history.length - 3 + i];
+      if (target) { S.history = S.history.slice(0, S.history.length - 3 + i); S.sel = null; selectNode(target, { noHistory: true }); }
+      return;
+    }
+    if ((el = hit("[data-chain]"))) {
+      const i = Number(el.dataset.chain);
+      let list = [];
+      if (S.trace && S.trace.id) {
+        const n = D.byId.get(S.trace.id);
+        list = S.view === "domain" && n
+          ? moduleChainsThrough(moduleIdOf(n, moduleIndex()) || n.id, 20)
+          : chainsThrough(S.trace.id, 24);
+      }
+      const c = list[i];
+      if (c) {
+        S.trace.chain = i;
+        S.trace.chainIds = c.ids;
+        S.trace.chainTypes = c.types;
+        S.trace.open = true;
+      }
+      sync(); return;
+    }
+    if ((el = hit("[data-fold='chains']"))) {
+      if (S.trace) { S.trace.open = S.trace.open === false; sync(); }
+      return;
+    }
+    if ((el = hit("[data-fold]"))) {      el.classList.toggle("open");
+      const body = document.querySelector('[data-foldbody="' + el.dataset.fold + '"]');
+      if (body) body.classList.toggle("hidden");
+      return;
+    }
+    if ((el = hit("[data-lesson]"))) {
+      const i = Number(el.dataset.lesson);
+      S.code.lesson = S.code.lesson === i ? -1 : i;
+      renderCode();
+      return;
+    }
+    if ((el = hit("[data-tree]"))) {
+      const p = el.dataset.tree;
+      if (el.dataset.dir === "1") {
+        S.openDirs = S.openDirs || new Set();
+        if (S.openDirs.has(p)) S.openDirs.delete(p); else S.openDirs.add(p);
+        sync();
+      } else if (el.dataset.nid) {
+        selectNode(el.dataset.nid);
+      }
+      return;
+    }
+    if ((el = hit("[data-node]"))) { selectNode(el.dataset.node); return; }
+    if ((el = hit("[data-act]"))) { runAct(el.dataset.act); return; }
+    if ((el = hit('[data-modal="path"]')) && !closest(ev.target, ".modal-card")) { S.path = false; sync(); return; }
+    if ((el = hit('[data-modal="help"]')) && !closest(ev.target, ".modal-card")) { S.help = false; sync(); }
+  });
+  document.addEventListener("dblclick", ev => {
+    const el = closest(ev.target, "[data-tree]");
+    if (el && el.dataset.dir === "0" && el.dataset.nid) { openCode(el.dataset.nid); }
+  });
+  document.addEventListener("input", ev => {
+    if (ev.target && ev.target.id === "search") {
+      runSearch(ev.target.value); sync();
+    }
+  });
+  document.addEventListener("keydown", ev => {
+    if (!ev.target || ev.target.id !== "search") return;
+    const max = Math.min(S.search.results.length, 8);
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault(); S.search.idx = Math.min(max - 1, S.search.idx + 1); sync();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault(); S.search.idx = Math.max(-1, S.search.idx - 1); sync();
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (S.search.idx >= 0) openSearchResult(S.search.idx);
+      else if (S.search.results.length) openSearchResult(0);
+    } else if (ev.key === "Escape") {
+      ev.target.blur(); S.search.q = ""; S.search.results = []; sync();
+    }
+  });
+  document.addEventListener("input", ev => {
+    if (ev.target && ev.target.id === "sphereRange") {
+      const v = clamp(Number(ev.target.value) / 100, 0.02, 0.55);
+      S.sphereAlpha = v;
+      const label = $("sphereVal");
+      if (label) label.textContent = Math.round(v * 100) + "%";
+    }
+  });
+}
+function runAct(act) {
+  switch (act) {
+    case "startTour": startTour(0); break;
+    case "endTour": endTour(); break;
+    case "tourNext": tourGo(S.tour.step + 1); break;
+    case "tourPrev": tourGo(S.tour.step - 1); break;
+    case "overview": S.activeLayer = null; S.sel = null; S.focus = null; sync(); break;
+    case "goBack": goBackNode(); break;
+    case "focus": if (S.sel) setFocus(S.sel); break;
+    case "openCode": if (S.sel) openCode(S.sel); break;
+    case "closeCode": closeCode(); break;
+    case "toggleExpand": S.code.expanded = !S.code.expanded; sync(); break;
+    case "toggleLesson": S.code.lesson = S.code.lesson >= 0 ? -1 : 0; renderCode(); break;
+    case "toggleAll": S.code.showAll = !S.code.showAll; renderCode(); break;
+    case "resetFilters":
+      S.hideTypes.clear(); S.hideLayers.clear(); S.hideComplex.clear(); S.hideEdges.clear();
+      S.activeLayer = null; sync(); break;
+    case "exportPng": exportPng(); break;
+    case "exportSvg": exportSvg(); break;
+    case "exportJson": exportJson(); break;
+    case "doPath":
+      S.pathResult = findPath(S.pathFrom, S.pathTo);
+      renderModal(); break;
+    case "closePath": S.path = false; sync(); break;
+    case "closeHelp": S.help = false; sync(); break;
+    case "clearWarn":
+      if (GRAPH.project) GRAPH.project.warnings = []; sync(); break;
+    case "obNext": S.obStep = Math.min(ONBOARD_STEPS.length - 1, S.obStep + 1); sync(); break;
+    case "obPrev": S.obStep = Math.max(0, S.obStep - 1); sync(); break;
+    case "obDismiss": dismissOnboard(true); break;
+    case "diffOff": S.diff = false; sync(); break;
+    case "camSpin": CAM.autoSpin = !CAM.autoSpin; sync(); break;
+    case "toggleInteract": S.interact = S.interact === "select" ? "grab" : "select"; sync(); break;
+    case "toggleSide": S.side = S.side === "min" ? "open" : "min"; sync(); break;
+    case "traceUp": if (S.trace) { S.trace.up = clamp(S.trace.up + 1, 0, 9); sync(); } break;
+    case "traceUpMinus": if (S.trace) { S.trace.up = clamp(S.trace.up - 1, 0, 9); sync(); } break;
+    case "traceDown": if (S.trace) { S.trace.down = clamp(S.trace.down + 1, 0, 9); sync(); } break;
+    case "traceDownMinus": if (S.trace) { S.trace.down = clamp(S.trace.down - 1, 0, 9); sync(); } break;
+    case "traceOff": S.trace = null; sync(); break;
+    case "clickMode": setClickMode(S.clickMode === "path" ? "normal" : "path"); break;
+    case "domainZoomIn": setDomainZoom((S.domainZoom || 1) * 1.2, W / 2, H / 2); break;
+    case "domainZoomOut": setDomainZoom((S.domainZoom || 1) / 1.2, W / 2, H / 2); break;
+    case "domainCollapse": collapseAllDomain(true); break;
+    case "domainExpand": collapseAllDomain(false); break;
+    case "domainReset":
+      S.domainZoom = 1; S.domainPanX = 0; S.domainPanY = 0; S.modOff = {};
+      S.domainCollapsed = {}; S.modOff = {}; S.groupOff = {}; S.layerOff = {}; touchDomain(); fitDomain(); sync(); break;
+    case "traceStart": if (S.sel) { startTrace(S.sel); sync(); } break;
+    case "chainPick": break;
+    case "resetLayout":
+      S.modOff = {}; S.domainPanX = 0; S.domainScroll = 0;
+      for (const n of D.nodes) { delete n.dx; delete n.dy; }
+      relayout(); sync(); break;
+    case "camReset":
+      CAMT.yaw = 0.55; CAMT.pitch = -0.26;
+      CAM.zoom = 1; CAM.ox = 0; CAM.oy = 0; CAM.vx = 0; CAM.vy = 0;
+      fitView(); sync(); break;
+    default: break;
+  }
+}
+
+/* ── §I2 主循环与启动 ───────────────────────────────────────────── */
+/* 相机一步：拖拽惯性 → 空闲自转 → 缓动（单独可测，frame 只负责调度） */
+function cameraStep() {
+  const spinning = Math.abs(spin.yaw) + Math.abs(spin.pitch) > 0.0004;
+  if (!drag && spinning) {
+    CAM.yaw += spin.yaw;
+    CAM.pitch = clamp(CAM.pitch + spin.pitch, -1.15, 1.15);
+    CAMT.yaw = CAM.yaw; CAMT.pitch = CAM.pitch;
+    spin.yaw *= 0.915; spin.pitch *= 0.915;
+    if (Math.abs(spin.yaw) + Math.abs(spin.pitch) < 0.0004) { spin.yaw = 0; spin.pitch = 0; }
+  } else if (!drag && CAM.autoSpin && !S.code.open && !S.tour.active) {
+    CAMT.yaw += 0.0012 * personaCfg().spin;
+  }
+  CAM.yaw += (CAMT.yaw - CAM.yaw) * (drag ? 1 : 0.16);
+  CAM.pitch += (CAMT.pitch - CAM.pitch) * (drag ? 1 : 0.16);
+  CAM.dist += (CAMT.dist - CAM.dist) * 0.09;
+}let dirty = true, lastFrameT = 0, lastDrawAt = 0;
+function frame(now) {
+  const t = now || performance.now();
+  const dt = lastFrameT ? t - lastFrameT : 16;
+  lastFrameT = t;
+  /* 自愈：首帧时布局可能还没稳定，尺寸变了就重算并重绘 */
+  const cw = scene.clientWidth, ch = scene.clientHeight;
+  if (cw && ch && (cw !== W || ch !== H)) { resize(); fitView(); dirty = true; }
+  /* 大图：布局分帧推进（渐进式），每帧最多占用 6ms */
+  stepLayout(6);
+  if (S.view !== "domain") stepPositions(dt);
+
+  cameraStep();
+  /* 大图限帧：>3000 节点 30fps、>1200 节点 50fps，其余满帧；不影响相机平滑 */
+  const gap = D.nodes.length > 3000 ? 33 : D.nodes.length > 1200 ? 20 : 0;
+  if (dirty || t - lastDrawAt >= gap) {
+    draw(t);
+    lastDrawAt = t;
+    dirty = false;
+    if (S.layoutPct > 0) drawLayoutProgress();
+  }
+  requestAnimationFrame(frame);
+}
+/* 渐进式布局进度（画在画布底部，不触发 DOM 重排） */
+function drawLayoutProgress() {
+  const pct = Math.round(S.layoutPct * 100);
+  const w = 190, h = 26, x = (W - w) / 2, y = H - 58;
+  ctx.globalAlpha = 0.92;
+  ctx.fillStyle = "rgba(12,12,14,.82)";
+  ctx.beginPath();
+  const r = 8;
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.fill();
+  ctx.fillStyle = cssv("--accent");
+  ctx.fillRect(x + 10, y + h - 7, (w - 20) * S.layoutPct, 2.5);
+  ctx.fillStyle = cssv("--text2");
+  ctx.font = "11px " + FONT.sans;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(t("layoutProgress") + " " + pct + "%", x + w / 2, y + 10);
+  ctx.globalAlpha = 1;
+}
+/* 深链：`?view=knowledge&node=<id>&q=auth&theme=dark-ocean` 或同样的 #hash */
+function applyUrlState() {
+  let raw = "";
+  try {
+    raw = [String(location.search || "").replace(/^\?/, ""),
+      String(location.hash || "").replace(/^#/, "")].join("&");
+  } catch (e) { return; }
+  if (!/[=&]/.test(raw)) return;
+  const p = new URLSearchParams(raw);
+  const g = k => p.get(k);
+  if (["structural", "domain", "knowledge"].includes(g("view"))) S.view = g("view");
+  if (["overview", "learn", "deep"].includes(g("persona"))) S.persona = g("persona");
+  if (["file", "class"].includes(g("detail"))) S.detail = g("detail");
+  if (g("lang") === "en" || g("lang") === "zh") S.lang = g("lang");
+  if (g("theme") && THEMES[g("theme")]) {
+    S.theme.preset = g("theme"); S.theme.accent = THEMES[g("theme")].accent;
+  }
+  if (g("tab") === "files" || g("tab") === "info") S.tab = g("tab");
+  const q = g("q");
+  if (q) { $("search").value = q; runSearch(q); }
+  const nid = g("node");
+  if (nid && D.byId.has(nid)) { S.sel = nid; S.history = [nid]; revealNode(nid); }
+  if (g("code") === "1" && S.sel) { S.code.open = true; S.code.id = S.sel; }
+  const tour = g("tour");
+  if (tour != null && D.tour.length) {
+    S.tour.active = true; S.tour.step = clamp(Number(tour) || 0, 0, D.tour.length - 1);
+  }
+  if (g("onboard") === "off") S.onboard = false;
+  if (g("onboard") === "force") { S.onboard = true; S.obStep = 0; }
+}
+function init() {
+  resize();
+  if (GRAPH) {
+    buildDerived();
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem("ua-theme") || "null");
+    if (saved && THEMES[saved.preset]) S.theme = { ...S.theme, ...saved };
+  } catch (e) {}
+  applyTheme();
+  maybeOnboard();
+  applyUrlState();
+  document.body.dataset.view = S.view;
+  if (GRAPH) { layoutForView(S.view); fitView(); }
+  /* 首帧后按真实画布尺寸再贴合一次：移动端/窄窗口在 CSS 生效前算出的包围盒会偏 */
+  requestAnimationFrame(() => { resize(); if (GRAPH) fitView(); dirty = true; });
+  $("search").placeholder = t("search");
+  bindPointer();
+  bindKeys();
+  bindTooltips();
+  bindDelegates();
+  sync();
+  dirty = true;
+  requestAnimationFrame(frame);
+}
+globalThis.__ua = {
+  S, D, CAM, CAMT, t, esc, scoreNode, semanticScore, runSearch, highlightLine, computeWindow,
+  symbolRange, mdToHtml, findPath, impactOf, isVisible, visibleNodes, neighborsOf, pick, selectNode,
+  setView, setPersona, setDetail, setLang, edgeVisible, edgeCategory, EDGE_COLOR, isVisible, personaCfg, PERSONA_CFG, startTour, tourGo, endTour, openCode, closeCode,
+  renderCode, lessonSections, applyTheme, exportSvg, exportJson, draw, project, nodeRadius,
+  LAYER_COLOR, typeColor, edgeCategory, sync, runAct, buildDerived, layoutStructural, layoutKnowledge,
+  domainModel, domainLayout, domainHit, sphereAt, moduleGraph, moduleChainsThrough, moduleIndex, moduleIdOf,
+  traceAdj, chainsThrough, traceState, startTrace, MODULE_TYPES, stepPositions, stepSphereParticles, sphAttach, SPH_LIVE, cameraStep, pushNeighbors, setClickMode, togglePathNode, pathHotSet, toggleDomainGroup, toggleLayerBand, setDomainZoom, collapseAllDomain, touchDomain, fitDomain, stepLayout, toggleDiff,
+  detectCommunities: buildCommunities, ONBOARD_STEPS, THEMES, ACCENTS, DIRECTIONS: {},
+  get codeOpen() { return S.code.open; },
+  get tourActive() { return S.tour.active; },
+  get view() { return S.view; },
+};
+if (document.readyState === "loading")
+  document.addEventListener("DOMContentLoaded", init);
+else init();
+</script>
+</body>
+</html>

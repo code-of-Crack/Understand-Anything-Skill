@@ -1,0 +1,207 @@
+
+/* ── §G1 语法高亮（纯 tokenizer，无依赖） ───────────────────────── */
+const KEYWORDS = new Set(("abstract async await break case catch class const continue debugger " +
+  "default defer delete do else enum export extends final finally fn for from func function go " +
+  "goto if impl import implements in instanceof interface let loop match mod mut new not null " +
+  "undefined optional package private protected pub public raise readonly ref return self " +
+  "static struct super switch this throw throws trait true false try type typeof use using " +
+  "var void while with yield where let lambda import").split(" "));
+const TYPES = new Set(("int float str string bool boolean byte char double long short unsigned " +
+  "void any unknown never object number symbol bigint Map Set Array Promise Record List Dict " +
+  "Optional Union Tuple Vector HashMap").split(" "));
+const CONSTS = new Set(["true", "false", "null", "undefined", "None", "True", "False", "nil"]);
+const HASH_LANGS = new Set(["python", "ruby", "bash", "yaml", "toml", "powershell"]);
+const MARKUP_LANGS = new Set(["markup", "markdown"]);
+function highlightLine(text, state, lang) {
+  const st = { inBlock: !!(state && state.inBlock) };
+  if (lang === "text" || lang === "json" || lang === "sql")
+    return { html: esc(text), state: st };
+  const markup = MARKUP_LANGS.has(lang);
+  const hash = HASH_LANGS.has(lang);
+  let out = "", i = 0;
+  const span = (cls, s) => { out += '<span class="' + cls + '">' + esc(s) + "</span>"; };
+  while (i < text.length) {
+    if (st.inBlock) {
+      const end = text.indexOf("*/", i);
+      if (end < 0) { span("tk-comment", text.slice(i)); i = text.length; break; }
+      span("tk-comment", text.slice(i, end + 2)); i = end + 2; st.inBlock = false; continue;
+    }
+    const c = text[i];
+    if (markup && c === "<") {
+      const m = /^<\/?[A-Za-z][\w:-]*/.exec(text.slice(i));
+      if (m) { span("tk-type", m[0]); i += m[0].length; continue; }
+      const close = text.indexOf(">", i);
+      if (close > i && /^<[!?]/.test(text.slice(i, i + 2))) { span("tk-op", text.slice(i, close + 1)); i = close + 1; continue; }
+    }
+    if (!markup && hash && (c === "#" && text[i + 1] !== "{")) {
+      span("tk-comment", text.slice(i)); break;
+    }
+    if (!markup && !hash && c === "/" && text[i + 1] === "/") {
+      span("tk-comment", text.slice(i)); break;
+    }
+    if (!markup && c === "/" && text[i + 1] === "*") {
+      st.inBlock = true; span("tk-comment", "/*"); i += 2;
+      const end = text.indexOf("*/", i);
+      if (end < 0) { span("tk-comment", text.slice(i)); i = text.length; break; }
+      span("tk-comment", text.slice(i, end + 2)); i = end + 2; st.inBlock = false; continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < text.length) {
+        if (text[j] === "\\") { j += 2; continue; }
+        if (text[j] === c) { j++; break; }
+        j++;
+      }
+      span("tk-string", text.slice(i, j)); i = j; continue;
+    }
+    if (/[0-9]/.test(c) && !/[\w$]/.test(text[i - 1] || "")) {
+      const m = /^\d[\d_]*(\.\d+)?([eE][+-]?\d+)?[a-zA-Z]*/.exec(text.slice(i));
+      if (m) { span("tk-number", m[0]); i += m[0].length; continue; }
+    }
+    if (/[A-Za-z_$@#]/.test(c)) {
+      const m = /^[@#$]?[A-Za-z_][\w$]*/.exec(text.slice(i));
+      if (m) {
+        const word = m[0], bare = word.replace(/^[@#$]/, "");
+        let cls = null;
+        if (CONSTS.has(bare)) cls = "tk-const";
+        else if (KEYWORDS.has(bare)) cls = "tk-keyword";
+        else if (TYPES.has(bare)) cls = "tk-type";
+        else if (/^[A-Z][A-Za-z0-9_]*$/.test(bare)) cls = "tk-type";
+        else if (text[i + word.length] === "(") cls = "tk-func";
+        if (cls) span(cls, word); else out += esc(word);
+        i += word.length; continue;
+      }
+    }
+    out += esc(c); i++;
+  }
+  return { html: out, state: st };
+}
+function symbolRange(node) {
+  if (Array.isArray(node.lineRange) && node.lineRange.length === 2)
+    return { start: Math.max(1, node.lineRange[0]), end: Math.max(node.lineRange[0], node.lineRange[1]) };
+  const start = Math.max(1, node.line || 1);
+  const text = (SOURCES && SOURCES[node.filePath]) || "";
+  if (!text) return { start, end: start };
+  const lines = text.split("\n");
+  if (start > lines.length) return { start, end: start };
+  /* 缩进法：同缩进的下一个非空行即符号结束（Python/JS 都适用） */
+  const indentOf = s => (s.match(/^[ \t]*/) ? s.match(/^[ \t]*/)[0] : "").replace(/\t/g, "    ").length;
+  const base = indentOf(lines[start - 1] || "");
+  let end = start;
+  for (let i = start; i < Math.min(lines.length, start + 400); i++) {
+    const ln = lines[i];
+    if (!ln.trim()) { end = i + 1; continue; }
+    const ind = indentOf(ln);
+    const closing = /^\s*[)\]}]/.test(ln);
+    if (ind <= base && !closing) break;
+    end = i + 1;
+  }
+  end = Math.max(start, Math.min(end, start + 160));
+  return { start, end };
+}
+function computeWindow(total, target, all) {
+  if (all || total <= 420) return { from: 1, to: total };
+  const from = clamp(target - 160, 1, Math.max(1, total - 320));
+  return { from, to: Math.min(total, from + 320) };
+}
+
+/* ── §G2 代码查看器（唯一展示源码处） ──────────────────────────── */
+function openCode(id) {
+  const n = D.byId.get(id);
+  if (!n) return;
+  S.code.open = true; S.code.id = id; S.code.lesson = -1;
+  S.code.expanded = false;
+  sync();
+  requestAnimationFrame(() => scrollToCodeLine(n));
+}
+function closeCode() { S.code.open = false; S.code.expanded = false; sync(); }
+/* 定位到符号起始行：直接算 scrollTop 而不是 scrollIntoView——后者在嵌套滚动容器里
+   常常只滚页面不动面板，于是「高亮了但还停在文件开头」 */
+function scrollToCodeLine(n) {
+  const range = symbolRange(n);
+  const sc = document.getElementById("codeScroll");
+  if (!sc) return false;
+  const el = sc.querySelector('.code-line[data-line="' + range.start + '"]');
+  if (!el) return false;
+  const top = el.offsetTop - Math.max(0, (sc.clientHeight - el.offsetHeight) / 2) + 8;
+  sc.scrollTop = Math.max(0, top);
+  sc.scrollLeft = 0;
+  return true;
+}
+function lessonSections(n) {
+  const path = n.filePath;
+  if (!path) return { overview: "", sections: [] };
+  const fileNode = D.nodes.find(x => x.type === "file" && x.filePath === path);
+  const syms = D.nodes.filter(x => x.filePath === path && x.id !== n.id &&
+    (x.line || Array.isArray(x.lineRange)))
+    .sort((a, b) => symbolRange(a).start - symbolRange(b).start);
+  const sections = syms.slice(0, 10).map(s => {
+    const r = symbolRange(s);
+    const tourIdx = D.tour.findIndex(st => (st.nodeIds || []).includes(s.id));
+    return { title: s.name, explanation: s.summary || "", start: r.start, end: r.end,
+      tourOrder: tourIdx >= 0 ? tourIdx + 1 : undefined, nodeId: s.id };
+  });
+  return { overview: (fileNode ? fileNode.summary : "") || n.summary || "", sections };
+}
+function renderCode() {
+  const el = $("codeDrawer");
+  if (!S.code.open || !S.code.id) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  el.classList.remove("hidden");
+  el.classList.toggle("full", S.code.expanded);
+  const n = D.byId.get(S.code.id);
+  if (!n) { el.innerHTML = `<div class="empty">${esc(t("noCode"))}</div>`; return; }
+  const path = n.filePath;
+  if (!path) {
+    el.innerHTML = `<div class="code-head"><span class="ttl">${esc(n.name)}</span>
+      <span class="pth"></span><button class="ic" data-act="closeCode">✕</button></div>
+      <div class="empty">${esc(t("noCode"))}</div>`;
+    return;
+  }
+  const text = SOURCES && typeof SOURCES[path] === "string" ? SOURCES[path] : null;
+  const lang = langOf(path);
+  const range = symbolRange(n);
+  const lesson = lessonSections(n);
+  const active = S.code.lesson >= 0 ? lesson.sections[S.code.lesson] : null;
+  const hl = active ? { start: active.start, end: active.end } : range;
+  const head = `<div class="code-head">
+    <span class="lang">${esc(lang)}</span>
+    <span class="ttl">${esc(n.name || "")}</span>
+    <span class="pth">${esc(path)}</span>
+    <button class="ic" data-act="toggleLesson" title="${esc(t("lesson"))}">☰</button>
+    <button class="ic" data-act="toggleExpand" title="${esc(S.code.expanded ? t("closeExpanded") : t("openLarger"))}">${S.code.expanded ? "⤡" : "⤢"}</button>
+    <button class="ic" data-act="closeCode" title="${esc(t("close"))}">✕</button></div>`;
+  if (text == null) {
+    el.innerHTML = head + `<div class="empty"><b>${esc(t("codeUnavailable"))}</b><br>
+      ${esc(path)}<br><span class="mono">${esc(String(path))}</span></div>`;
+    return;
+  }
+  const all = text.split("\n");
+  const win = computeWindow(all.length, hl.start, S.code.showAll);
+  let html = "", state = { inBlock: false };
+  for (let i = 1; i <= all.length; i++) {
+    if (i < win.from && !(i === 1)) { state = highlightLine(all[i - 1], state, lang).state; continue; }
+    if (i > win.to && i < all.length) { state = highlightLine(all[i - 1], state, lang).state; continue; }
+    const line = highlightLine(all[i - 1], state, lang);
+    state = line.state;
+    const on = i >= hl.start && i <= hl.end;
+    html += `<div class="code-line ${on ? "hl" : ""}" data-line="${i}">` +
+      `<span class="ln">${i}</span><span class="src">${line.html || " "}</span></div>`;
+  }
+  const lessonPane = `<div class="lesson-pane">
+    <div class="sub" style="margin-bottom:8px">${esc(t("lesson"))} · ${esc(path)}</div>
+    ${lesson.overview ? `<div class="lesson-sec ${S.code.lesson === -1 ? "on" : ""}" data-lesson="-1">
+      <div class="t">${esc(t("overview"))}</div>
+      <div class="e">${esc(lesson.overview)}</div></div>` : ""}
+    ${lesson.sections.length ? lesson.sections.map((s, i) => `<div class="lesson-sec ${S.code.lesson === i ? "on" : ""}" data-lesson="${i}">
+      <div class="t"><span style="flex:1">${esc(s.title)}</span>
+        ${s.tourOrder ? `<span class="tb">${esc(t("tourStep"))} ${s.tourOrder}</span>` : ""}
+        <span class="r">${s.start}–${s.end}</span></div>
+      <div class="e">${esc(truncate(s.explanation, 160))}</div></div>`).join("")
+      : `<div class="sub">${esc(t("overviewOnly"))}</div>`}
+    <button class="btn sm" data-act="toggleAll" style="margin-top:8px">${esc(t("fullFile"))} · ${all.length} ${esc(t("lines"))}</button>
+  </div>`;
+  el.innerHTML = head + `<div class="code-body"><div class="code-scroll" id="codeScroll">${html}</div>${lessonPane}</div>`;
+  /* 每次重渲染都重新定位到当前高亮段：切 lesson 段、换符号、全量展开后都不会「只亮不滚」。
+     窗口化渲染若尚未挂载（极少见），下一帧再补一次。 */
+  if (!scrollToCodeLine(n)) requestAnimationFrame(() => scrollToCodeLine(n));
+}

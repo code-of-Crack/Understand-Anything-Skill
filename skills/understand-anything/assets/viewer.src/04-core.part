@@ -1,0 +1,794 @@
+
+/* ── §B0 小工具 ─────────────────────────────────────────────────── */
+const $ = id => document.getElementById(id);
+const t = key => (I18N[S.lang] && I18N[S.lang][key]) || I18N.zh[key] || key;
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const cssv = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const typeColor = type => cssv(TYPE_COLOR[type] || "--n-file");
+const catOf = type => (CATEGORY_GROUPS.find(g => g.types.includes(type)) || {}).key || "knowledge";
+const fmtDate = iso => { const d = new Date(iso); return isNaN(d) ? "" :
+  d.toLocaleDateString(S.lang === "zh" ? "zh-CN" : undefined,
+    { year: "numeric", month: "short", day: "numeric" }); };
+const langOf = p => ({ py: "python", js: "javascript", mjs: "javascript", cjs: "javascript",
+  ts: "typescript", tsx: "typescript", jsx: "javascript", go: "go", rs: "rust", java: "java",
+  kt: "kotlin", rb: "ruby", php: "php", cs: "csharp", cpp: "cpp", cc: "cpp", c: "c",
+  swift: "swift", scala: "scala", sh: "bash", ps1: "powershell", sql: "sql", md: "markdown",
+  json: "json", yml: "yaml", yaml: "yaml", toml: "toml", html: "markup", css: "css",
+  vue: "markup", xml: "markup" }[(p || "").split(".").pop().toLowerCase()] || "text");
+const mdToHtml = src => {
+  const lines = String(src || "").split(/\r?\n/), out = [];
+  let list = null;
+  const inline = s => esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) { if (list) { out.push("</" + list + ">"); list = null; } continue; }
+    const m = /^(?:[-*+]|\d+\.)\s+(.*)$/.exec(line);
+    if (m) {
+      if (!list) { list = /^\d/.test(line) ? "ol" : "ul"; out.push("<" + list + ">"); }
+      out.push("<li>" + inline(m[1]) + "</li>"); continue;
+    }
+    if (list) { out.push("</" + list + ">"); list = null; }
+    out.push("<p>" + inline(line) + "</p>");
+  }
+  if (list) out.push("</" + list + ">");
+  return out.join("");
+};
+
+/* ── §B1 派生数据（一次算完，全模块共用，不重复计算） ─────────────── */
+const D = {
+  nodes: [], edges: [], byId: new Map(), byNode: new Map(),
+  layers: [], layerOf: new Map(), layerIndex: new Map(),
+  typeCounts: new Map(), complCounts: new Map(), catCounts: new Map(),
+  top: [], avg: "0", communities: new Map(), commGroups: [], commMode: "louvain",
+  tree: null, tour: [], files: [],
+};
+function buildDerived() {
+  if (!GRAPH || !Array.isArray(GRAPH.nodes)) return;
+  D.nodes = GRAPH.nodes.filter(n => n && n.id && n.type);
+  D.edges = (GRAPH.edges || []).filter(e => e && e.source && e.target);
+  D.moduleMap = null; D.traceAdj = null; D.byPathOwners = null;
+  /* 关系边抽稀：calls 边往往上万条，全画既糊又慢。超过 8000 条时只画抽样，
+     选中/追踪/路径高亮的那几条永远照画（数据与分析面一律不动，只是少画线）。 */
+  const callEdges = D.edges.filter(e => e.type === "calls");
+  if (callEdges.length > 8000) {
+    const step = Math.ceil(callEdges.length / 8000);
+    callEdges.forEach((e, i) => { e._thin = i % step !== 0; });
+  }
+  D.byId = new Map(D.nodes.map(n => [n.id, n]));
+  D.byNode = new Map(D.nodes.map(n => [n.id, []]));
+  for (const e of D.edges) {
+    if (D.byNode.has(e.source)) D.byNode.get(e.source).push({ e, dir: "out", other: e.target });
+    if (D.byNode.has(e.target)) D.byNode.get(e.target).push({ e, dir: "in", other: e.source });
+  }
+  D.layers = (GRAPH.layers || []).filter(l => l && l.id);
+  D.layerOf = new Map(); D.layerIndex = new Map();
+  D.layers.forEach((l, i) => {
+    D.layerIndex.set(l.id, i);
+    for (const id of l.nodeIds || []) if (!D.layerOf.has(id)) D.layerOf.set(id, l.id);
+  });
+  D.typeCounts = new Map();
+  D.complCounts = new Map(COMPLEXITIES.map(c => [c, 0]));
+  D.catCounts = new Map();
+  for (const n of D.nodes) {
+    D.typeCounts.set(n.type, (D.typeCounts.get(n.type) || 0) + 1);
+    if (n.complexity && D.complCounts.has(n.complexity))
+      D.complCounts.set(n.complexity, D.complCounts.get(n.complexity) + 1);
+    const cat = catOf(n.type);
+    D.catCounts.set(cat, (D.catCounts.get(cat) || 0) + 1);
+  }
+  const deg = new Map();
+  for (const e of D.edges) {
+    if (D.byId.has(e.source)) deg.set(e.source, (deg.get(e.source) || 0) + 1);
+    if (D.byId.has(e.target)) deg.set(e.target, (deg.get(e.target) || 0) + 1);
+  }
+  D.top = [...deg.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5)
+    .map(([id, d]) => ({ id, degree: d, node: D.byId.get(id) }));
+  D.avg = D.nodes.length ? (D.edges.length * 2 / D.nodes.length).toFixed(1) : "0";
+  D.files = [...new Set(D.nodes.filter(n => n.filePath).map(n => n.filePath))].sort();
+  D.tour = (GRAPH.tour || []).filter(s => s && (s.nodeIds || []).length)
+    .map((s, i) => ({ ...s, order: s.order || i + 1 })).sort((a, b) => a.order - b.order);
+  buildTree();
+  buildCommunities();
+}
+function buildTree() {
+  const root = { name: "", path: "", dir: true, children: new Map() };
+  const seen = new Set();
+  for (const n of D.nodes) {
+    const p = String(n.filePath || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/^\.\//, "");
+    if (!p || p === "." || p.includes("\0") || p.split("/").some(s => s === "..")) continue;
+    if (seen.has(p)) continue; seen.add(p);
+    const segs = p.split("/");
+    let cur = root, acc = "";
+    segs.forEach((seg, i) => {
+      acc = acc ? acc + "/" + seg : seg;
+      const leaf = i === segs.length - 1;
+      if (!cur.children.has(seg))
+        cur.children.set(seg, { name: seg, path: acc, dir: !leaf, children: new Map(), nodeId: null });
+      cur = cur.children.get(seg);
+      if (leaf) {
+        const owner = D.nodes.find(x => x.filePath === n.filePath && x.type === "file");
+        cur.nodeId = (owner || n).id;
+      }
+    });
+  }
+  D.tree = root;
+}
+
+/* ── §B2 社区聚类：Louvain（局部移动 + 聚合，最多 4 层） ────────── */
+function localMove(n, adj, deg, m2) {
+  const comm = Array.from({ length: n }, (_, i) => i);
+  const tot = new Map(deg.map((d, i) => [i, d]));
+  let improved = true, guard = 0;
+  while (improved && guard++ < 20) {
+    improved = false;
+    for (let i = 0; i < n; i++) {
+      const ci = comm[i];
+      tot.set(ci, (tot.get(ci) || 0) - deg[i]);
+      const w = new Map();
+      for (const [j, wt] of adj[i]) {
+        const c = comm[j];
+        w.set(c, (w.get(c) || 0) + wt);
+      }
+      let best = ci, bestGain = (w.get(ci) || 0) - (tot.get(ci) || 0) * deg[i] / m2;
+      for (const [c, wt] of w) {
+        if (c === ci) continue;
+        const gain = wt - (tot.get(c) || 0) * deg[i] / m2;
+        if (gain > bestGain + 1e-9) { bestGain = gain; best = c; }
+      }
+      comm[i] = best;
+      tot.set(best, (tot.get(best) || 0) + deg[i]);
+      if (best !== ci) improved = true;
+    }
+  }
+  return comm;
+}
+function buildCommunities() {
+  if (!D.nodes.length) return;
+  const ids = D.nodes.map(n => n.id), idx = new Map(ids.map((id, i) => [id, i]));
+  let curN = ids.length;
+  let adj = Array.from({ length: curN }, () => new Map());
+  const deg = new Array(curN).fill(0);
+  for (const e of D.edges) {
+    const a = idx.get(e.source), b = idx.get(e.target);
+    if (a == null || b == null || a === b) continue;
+    adj[a].set(b, (adj[a].get(b) || 0) + 1);
+    adj[b].set(a, (adj[b].get(a) || 0) + 1);
+  }
+  for (let i = 0; i < curN; i++) {
+    let s = 0;
+    for (const v of adj[i].values()) s += v;
+    deg[i] = s;
+  }
+  let m2 = deg.reduce((a, b) => a + b, 0) || 1;
+  let mapping = ids.map((_, i) => i);
+  for (let level = 0; level < 4; level++) {
+    const comm = localMove(curN, adj, deg, m2);
+    const relabel = new Map();
+    for (let i = 0; i < curN; i++) if (!relabel.has(comm[i])) relabel.set(comm[i], relabel.size);
+    mapping = mapping.map(c => relabel.get(comm[c]));
+    const k = relabel.size;
+    if (k === curN || k <= 1) break;
+    const nAdj = Array.from({ length: k }, () => new Map());
+    const nDeg = new Array(k).fill(0);
+    for (let i = 0; i < curN; i++) {
+      const ci = relabel.get(comm[i]);
+      for (const [j, wt] of adj[i]) {
+        const cj = relabel.get(comm[j]);
+        if (ci === cj) continue;
+        nAdj[ci].set(cj, (nAdj[ci].get(cj) || 0) + wt);
+      }
+      nDeg[ci] += deg[i];
+    }
+    const total = nDeg.reduce((a, b) => a + b, 0);
+    if (total) m2 = total;
+    adj = nAdj; deg.length = 0; deg.push(...nDeg); curN = k;
+  }
+  const comms = [];
+  ids.forEach((id, i) => {
+    const ci = mapping[i];
+    (comms[ci] = comms[ci] || []).push(id);
+  });
+  /* 图太碎片化（社区数远超分层数）时退回「分层即社区」，与上游 knowledge 视图一致 */
+  let groups = comms.filter(Boolean).map(g => ({ nodeIds: g }));
+  let mode = "louvain";
+  if (groups.length > Math.max(8, D.layers.length * 3) && D.layers.length > 1) {
+    const byLayer = new Map();
+    for (const n of D.nodes) {
+      const l = D.layerOf.get(n.id) || "other";
+      if (!byLayer.has(l)) byLayer.set(l, { nodeIds: [], name: l });
+      byLayer.get(l).nodeIds.push(n.id);
+    }
+    groups = [...byLayer.values()];
+    mode = "layer";
+  }
+  D.commMode = mode;
+  D.commGroups = groups.sort((a, b) => b.nodeIds.length - a.nodeIds.length)
+    .map((g, i) => ({ id: i, name: g.name || null,
+      color: COMMUNITY_HUES[i % COMMUNITY_HUES.length], nodeIds: g.nodeIds }));
+  const fix = new Map();
+  D.commGroups.forEach((g, i) => g.nodeIds.forEach(id => fix.set(id, i)));
+  D.communities = fix;
+}
+
+/* ── §B3 3D 布局（结构图 / 知识图共用投影） ──────────────────────── */
+/* 点云观感对齐参考版 .ua/dashboard.html：黄金角球壳（层 → 半径）+ 3D 力导向。
+   符号（函数/类）落在内圈，文件在外圈 → 「星球 + 卫星」。 */
+function layoutStructural() {
+  const layers = D.layers || [];
+  const total = Math.max(1, D.nodes.length);
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  D.nodes.forEach((n, i) => {
+    const sym = SYMBOLS.includes(n.type);
+    const li = Math.max(0, D.layerIndex.has(D.layerOf.get(n.id)) ? D.layerIndex.get(D.layerOf.get(n.id)) : 0);
+    const radius = 170 + li * 95 + (sym ? -55 : 0) + (i % 7) * 9;
+    const phi = Math.acos(1 - 2 * ((i + 0.5) / total));
+    const theta = golden * i;
+    n.x = radius * Math.sin(phi) * Math.cos(theta);
+    n.y = radius * Math.cos(phi) * 0.72;
+    n.z = radius * Math.sin(phi) * Math.sin(theta);
+    n.shell = li;
+  });
+  relaxCloud();
+}
+/* 弹力布局：小图同步跑完；> 1200 节点改成每帧 6ms 的增量迭代（渐进式，不冻结页面） */
+let LAYOUT = null;
+function relaxCloud() {
+  const nodes = D.nodes, n = nodes.length;
+  if (!n) return;
+  const iters = n > 3000 ? 34 : n > 1500 ? 44 : n > 900 ? 80 : n > 420 ? 140 : 240;
+  const sample = n > 420 ? (n > 3000 ? 46 : 72) : n;
+  const byId = new Map(nodes.map(x => [x.id, x]));
+  const springs = D.edges.filter(e => byId.has(e.source) && byId.has(e.target));
+  LAYOUT = { nodes, n, iters, sample, stride: Math.max(1, Math.floor(n / sample)),
+    repulse: n > 3000 ? 7600 : 5200, byId, springs, it: 0 };
+  if (n <= 1200) {
+    while (LAYOUT.it < LAYOUT.iters) { relaxIter(LAYOUT); LAYOUT.it++; }
+    finishLayout();
+  }
+}
+function relaxIter(st) {
+  const { nodes, n, sample, stride, repulse, byId, springs } = st;
+  const it = st.it, k = 1 - it / st.iters;
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    for (let s = 0; s < Math.min(sample, n); s++) {
+      const j = (i + 1 + s * stride + it * 13) % n;
+      if (j === i) continue;
+      const b = nodes[j];
+      let dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+      let d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < 0.01) { dx = (i % 7) - 3 + 0.5; dy = (i % 5) - 2 + 0.5; dz = (i % 3) - 1 + 0.5; d2 = 1; }
+      if (d2 > 900000) continue;
+      const f = repulse * k / d2, d = Math.sqrt(d2);
+      a.x += (dx / d) * f; a.y += (dy / d) * f; a.z += (dz / d) * f;
+    }
+  }
+  for (const e of springs) {
+    const a = byId.get(e.source), b = byId.get(e.target);
+    let dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    const rest = e.type === "contains" ? 30 : 190;
+    const f = (d - rest) * 0.0022 * k * (0.5 + (e.weight || 0.5));
+    dx = (dx / d) * f; dy = (dy / d) * f; dz = (dz / d) * f;
+    a.x += dx; a.y += dy; a.z += dz;
+    b.x -= dx; b.y -= dy; b.z -= dz;
+  }
+  for (const node of nodes) { node.x *= 0.9992; node.y *= 0.9992; node.z *= 0.9992; }
+}
+function stepLayout(budget) {
+  if (!LAYOUT) return false;
+  const t0 = performance.now();
+  while (LAYOUT.it < LAYOUT.iters && performance.now() - t0 < budget) {
+    relaxIter(LAYOUT); LAYOUT.it++;
+  }
+  S.layoutPct = LAYOUT.it / LAYOUT.iters;
+  if (LAYOUT.it >= LAYOUT.iters) finishLayout();
+  return !!LAYOUT;
+}
+/* 归一化：把 p90 半径缩放到与规模相称的目标值。大图迭代少、弹簧会把云团压小，
+   不归一化时 fitView 会把 zoom 顶到 3.2，一屏全是线和重叠点。 */
+function normalizeCloud() {
+  const nodes = D.nodes, n = nodes.length;
+  if (n < 8) return;
+  let cx = 0, cy = 0, cz = 0;
+  for (const p of nodes) { cx += p.x; cy += p.y; cz += p.z; }
+  cx /= n; cy /= n; cz /= n;
+  const dists = nodes.map(p => Math.hypot(p.x - cx, p.y - cy, p.z - cz)).sort((a, b) => a - b);
+  const p90 = dists[Math.floor(n * 0.9)] || 1;
+  const target = 380 + 9 * Math.sqrt(n);
+  const f = target / p90;
+  for (const p of nodes) {
+    p.x = cx + (p.x - cx) * f;
+    p.y = cy + (p.y - cy) * f;
+    p.z = cz + (p.z - cz) * f;
+  }
+}
+function finishLayout() {
+  const nodes = D.nodes;
+  compactCloud();
+  normalizeCloud();
+  for (const n of nodes) { n.px = n.x; n.py = n.y; n.pz = n.z; n.vx = n.vy = n.vz = 0; }
+  LAYOUT = null; S.layoutPct = 0;
+  CAM.dist = CAMT.dist = Math.max(820, 520 + Math.sqrt(nodes.length) * 46);
+  if (nodes.length) fitView();
+}/* 紧凑化：把离群点收回到 p90 半径附近，避免几个点飞到很远把包围盒拉爆（缩放后主体变小） */
+function compactCloud() {
+  const nodes = D.nodes, n = nodes.length;
+  if (n < 8) return;
+  let cx = 0, cy = 0, cz = 0;
+  for (const p of nodes) { cx += p.x; cy += p.y; cz += p.z; }
+  cx /= n; cy /= n; cz /= n;
+  const dists = nodes.map(p => Math.hypot(p.x - cx, p.y - cy, p.z - cz)).sort((a, b) => a - b);
+  const p90 = dists[Math.floor(n * 0.9)] || 1;
+  const cap = p90 * 1.45;
+  for (const p of nodes) {
+    const dx = p.x - cx, dy = p.y - cy, dz = p.z - cz;
+    const d = Math.hypot(dx, dy, dz);
+    if (d > cap) {
+      const f = cap / d;
+      p.x = cx + dx * f; p.y = cy + dy * f; p.z = cz + dz * f;
+    }
+  }
+}
+function layoutKnowledge() {
+  LAYOUT = null; S.layoutPct = 0;
+  const groups = D.commGroups;
+  const k = Math.max(1, groups.length);
+  const gold = Math.PI * (3 - Math.sqrt(5));
+  const R = 250 + 96 * Math.sqrt(k);
+  groups.forEach((g, i) => {
+    const phi = Math.acos(1 - 2 * ((i + 0.5) / k));
+    const th = gold * i;
+    const rr = R * Math.sin(phi);
+    g.cx = rr * Math.cos(th);
+    g.cz = rr * Math.sin(th);
+    g.cy = R * Math.cos(phi) * 0.55;
+    /* 半径按体积（cbrt）增长并夹紧：2 个节点的社区不至于是个点，166 个的也不至于吞掉画布 */
+    g.R = clamp(46 + 26 * Math.cbrt(Math.max(1, g.nodeIds.length)), 62, 152);
+  });
+  /* 球体互斥：保证任意两个球至少隔 40px，观感上「分组」而不是「一坨」 */
+  for (let it = 0; it < 90; it++) {
+    for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) {
+      const a = groups[i], b = groups[j];
+      const dx = b.cx - a.cx, dy = b.cy - a.cy, dz = b.cz - a.cz;
+      const d = Math.hypot(dx, dy, dz) || 1, min = a.R + b.R + 40;
+      if (d < min) {
+        const push = (min - d) * 0.5 / d;
+        a.cx -= dx * push; a.cy -= dy * push; a.cz -= dz * push;
+        b.cx += dx * push; b.cy += dy * push; b.cz += dz * push;
+      }
+    }
+  }
+  groups.forEach((g, ci) => {
+    const ids = g.nodeIds, m = Math.max(1, ids.length);
+    ids.forEach((id, i) => {
+      const n = D.byId.get(id);
+      if (!n) return;
+      const t = (i + 0.5) / m;
+      const r = g.R * 0.82 * Math.pow(t, 0.5);
+      const phi = Math.acos(1 - 2 * t);
+      const th = gold * i;
+      n.x = g.cx + r * Math.sin(phi) * Math.cos(th);
+      n.y = g.cy + r * Math.sin(phi) * Math.sin(th) * 0.94;
+      n.z = g.cz + r * Math.cos(phi);
+      n.comm = ci; n.px = n.x; n.py = n.y; n.pz = n.z;
+      n.vx = n.vy = n.vz = 0;
+    });
+    spreadInSphere(g, ci);
+  });
+  CAM.dist = CAMT.dist = Math.max(940, 640 + Math.sqrt(D.nodes.length) * 52 + k * 14);
+}
+/* 球内均匀化：短程互斥把重叠的点推开，再夹回球壳内，避免「只显示一团」 */
+function spreadInSphere(g, ci) {
+  const list = g.nodeIds.map(id => D.byId.get(id)).filter(Boolean);
+  const m = list.length;
+  if (m < 2) return;
+  const iters = m > 400 ? 8 : m > 120 ? 16 : 34;
+  const limit = g.R * 0.9;
+  const sample = m > 160 ? 26 : m;
+  const stride = Math.max(1, Math.floor(m / sample));
+  const minGap = clamp(15 - Math.cbrt(m) * 0.7, 6, 14);
+  const keep = (n) => {
+    const dx = n.x - g.cx, dy = n.y - g.cy, dz = n.z - g.cz;
+    const d = Math.hypot(dx, dy, dz);
+    const lo = g.R * 0.1;
+    if (d > limit) { const f = limit / d; n.x = g.cx + dx * f; n.y = g.cy + dy * f; n.z = g.cz + dz * f; }
+    else if (d < lo && d > 0.001) { const f = lo / d; n.x = g.cx + dx * f; n.y = g.cy + dy * f; n.z = g.cz + dz * f; }
+  };
+  for (let it = 0; it < iters; it++) {
+    const k = 1 - it / (iters + 2);
+    for (let i = 0; i < m; i++) {
+      const a = list[i];
+      for (let s = 0; s < Math.min(sample, m - 1); s++) {
+        const j = (i + 1 + s * stride) % m;
+        const b = list[j];
+        if (b === a) continue;
+        let dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > minGap * minGap * 9) continue;
+        if (d2 < 0.0001) { dx = (i % 5) - 2 + 0.3; dy = (i % 3) - 1 + 0.2; dz = (i % 7) - 3 + 0.1; d2 = 1; }
+        const d = Math.sqrt(d2);
+        if (d >= minGap) continue;
+        const push = (minGap - d) * 0.5 * k / d;
+        a.x -= dx * push; a.y -= dy * push; a.z -= dz * push;
+        b.x += dx * push; b.y += dy * push; b.z += dz * push;
+      }
+    }
+    for (const n of list) keep(n);
+  }
+  for (const n of list) { n.px = n.x; n.py = n.y; n.pz = n.z; n.comm = ci; }
+}function relax(list, iters, strength) {
+  const n = list.length;
+  if (!n) return;
+  const byId = new Map(list.map(x => [x.id, x]));
+  const springs = D.edges.filter(e => byId.has(e.source) && byId.has(e.target));
+  for (let it = 0; it < iters; it++) {
+    const k = 1 - it / iters;
+    for (const e of springs) {
+      const a = byId.get(e.source), b = byId.get(e.target);
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+      const d = Math.hypot(dx, dy, dz) || 1;
+      const rest = e.type === "contains" ? 52 : 168;
+      const f = (d - rest) / d * (strength || 0.014) * k;
+      a.x += dx * f; a.y += dy * f; a.z += dz * f;
+      b.x -= dx * f; b.y -= dy * f; b.z -= dz * f;
+    }
+    for (let i = 0; i < n; i++) {
+      const a = list[i];
+      for (let s = 1; s <= 6; s++) {
+        const b = list[(i + s * 13) % n];
+        if (!b || b === a) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+        if (d > 236) continue;
+        const f = (236 - d) / d * 0.0026 * k;
+        a.x -= dx * f; a.y -= dy * f; a.z -= dz * f;
+        b.x += dx * f; b.y += dy * f; b.z += dz * f;
+      }
+    }
+  }
+}
+/* ── §B5 领域图：层 → 文件夹 → 文件 的可折叠层级图（模型 + 布局，绘制与命中共用） ── */
+/* 模块 = 文件级节点（文件/配置/服务/文档）；符号节点按 filePath 归并到所属模块。
+   层级 = 层（D.layers）→ 文件夹（文件所在目录）→ 文件卡片。
+   折叠的文件夹只显示一个模块框，外部连线聚合到框；展开后才显示内部文件与文件级连线。 */
+const MODULE_TYPES = ["file", "config", "service", "document"];
+const DOM_PAD = 26, DOM_TOP = 84, BAND_HEAD = 34, BAND_GAP = 16, BAND_PAD = 12;
+const CARD_W = 168, CARD_H = 40, CARD_GX = 10, CARD_GY = 8;
+const GROUP_HEAD = 26, GROUP_PAD = 9, GROUP_GAP = 12, GROUP_COLS = 3;
+
+function moduleIndex() {
+  if (D.moduleMap) return D.moduleMap;
+  const map = new Map(), byPath = new Map();
+  for (const n of D.nodes) if (MODULE_TYPES.includes(n.type)) map.set(n.id, n.id);
+  for (const n of D.nodes) if (n.type === "file" && n.filePath && !byPath.has(n.filePath)) byPath.set(n.filePath, n.id);
+  for (const n of D.nodes) if (n.filePath && !byPath.has(n.filePath)) byPath.set(n.filePath, n.id);
+  for (const n of D.nodes) {
+    if (map.has(n.id)) continue;
+    const owner = n.filePath ? byPath.get(n.filePath) : null;
+    if (owner) map.set(n.id, owner);
+  }
+  if (!map.size) for (const n of D.nodes) map.set(n.id, n.id);
+  D.moduleMap = map; D.moduleByPath = byPath;
+  return map;
+}
+function moduleIdOf(n, idx) {
+  if (!n) return null;
+  return (idx && idx.get(n.id)) || n.id;
+}
+/* 模块级调用图：一次构建（D.moduleGraph 缓存），领域布局 / 模块路径 / 领域追踪共用 */
+function moduleGraph() {
+  if (D.moduleGraph) return D.moduleGraph;
+  const idx = moduleIndex();
+  const agg = new Map();
+  for (const e of D.edges) {
+    if (e.type === "contains") continue;
+    const a = moduleIdOf(D.byId.get(e.source), idx);
+    const b = moduleIdOf(D.byId.get(e.target), idx);
+    if (!a || !b || a === b) continue;
+    const key = a + "\u0001" + b;
+    let r = agg.get(key);
+    if (!r) agg.set(key, (r = { a, b, w: 0, types: new Map() }));
+    r.w++;
+    r.types.set(e.type, (r.types.get(e.type) || 0) + 1);
+  }
+  const out = new Map(), rev = new Map(), touch = new Map();
+  const push = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
+  for (const r of agg.values()) {
+    push(out, r.a, r.b); push(rev, r.b, r.a);
+    touch.set(r.a, (touch.get(r.a) || 0) + r.w);
+    touch.set(r.b, (touch.get(r.b) || 0) + r.w);
+  }
+  D.moduleGraph = { idx, agg, out, rev, touch };
+  return D.moduleGraph;
+}
+/* 经过某模块的所有「入口 → 出口」模块路径（中间节点折叠显示） */
+function moduleChainsThrough(id, cap = 20) {
+  const g = moduleGraph();
+  return chainsThrough(id, cap || 20, { up: g.rev, down: g.out })
+    .filter(c => c.ids.length >= 2);
+}
+/* 文件所在目录（折叠分组的 key）与显示名 */
+function folderOf(n) {
+  const p = String(n.filePath || "").replace(/\\/g, "/");
+  const i = p.lastIndexOf("/");
+  return i > 0 ? p.slice(0, i) : "";
+}
+function groupLabel(folder) {
+  const segs = String(folder || "").split("/").filter(Boolean);
+  if (!segs.length) return "./";
+  return segs.slice(-2).join("/");
+}
+function layerCollapsed(lid) { return !!S.domainCollapsed["layer:" + lid]; }
+/* 默认收起：第一眼只看到「层 → 文件夹」框架，点框才展开文件（避免一屏铺满文件没重点） */
+function groupCollapsed(key) { return S.domainCollapsed[key] !== false || layerCollapsed(key.slice(2).split("::")[0]); }
+function touchDomain() { S.domainVer = (S.domainVer || 0) + 1; }
+/* 布局是纯函数（输入 S.domainZoom / S.domainCollapsed / S.modOff），带缓存，拖动时才重算 */
+function domainLayout() {
+  const offKey = JSON.stringify([S.modOff || {}, S.groupOff || {}, S.layerOff || {}]);
+  /* 布局只跟窗口宽度和拖动态有关：缩放是纯相机变换，绝不能参与重排，
+     否则每滚一格滚轮都会重算列数，框跟着变形（这就是「框随缩放变形」的根因）。 */
+  if (D.domCache && D.domCache.ver === (S.domainVer || 0) && D.domCache.w === W &&
+      D.domCache.off === offKey)
+    return D.domCache.layout;
+  const { idx, agg, touch } = moduleGraph();
+  const mods = D.nodes.filter(n => moduleIdOf(n, idx) === n.id);
+  const layers = (D.layers && D.layers.length) ? D.layers : [{ id: "all", name: t("modules") }];
+  /* 1) 按 层 → 文件夹 分组 */
+  const byLayer = new Map(layers.map(l => [l.id, new Map()]));
+  for (const n of mods) {
+    const lid = D.layerOf.get(n.id) || layers[0].id;
+    if (!byLayer.has(lid)) byLayer.set(lid, new Map());
+    const f = folderOf(n), gmap = byLayer.get(lid);
+    if (!gmap.has(f)) gmap.set(f, []);
+    gmap.get(f).push(n);
+  }
+  /* 世界宽度固定为画布宽度：缩放只改变相机，不改变排版 */
+  const worldW = Math.max(360, W);
+  const avail = worldW - DOM_PAD * 2;
+  /* 两列组框（窄屏一列），每列组框内部再按卡片宽度排 2–6 列，把画布宽度用满 */
+  const boxCols = avail > 760 ? 2 : 1;
+  const boxW = Math.floor((avail - GROUP_GAP * (boxCols - 1)) / boxCols);
+  const innerCols = clamp(Math.floor((boxW - GROUP_PAD * 2 + CARD_GX) / (CARD_W + CARD_GX)), 1, 6);
+  const collapsedW = Math.min(226, boxW);
+  /* 2) 层顺序：有跨模块调用的排前面，空层沉底 */
+  const layerItems = layers.map((l, i) => {
+    const gmap = byLayer.get(l.id) || new Map();
+    let calls = 0;
+    for (const list of gmap.values()) for (const n of list) calls += touch.get(n.id) || 0;
+    return { l, i, gmap, calls: Math.round(calls / 2) };
+  }).sort((a, b) => (b.calls > 0 ? 1 : 0) - (a.calls > 0 ? 1 : 0) || a.i - b.i);
+  const cards = new Map(), groups = new Map(), bands = [];
+  const groupOf = new Map();
+  let y = DOM_TOP;
+  for (const item of layerItems) {
+    const lid = item.l.id, color = LAYER_COLOR(lid);
+    const bandY = y;
+    const innerX = DOM_PAD + BAND_PAD, innerW = boxW * boxCols + GROUP_GAP * (boxCols - 1);
+    /* 文件夹顺序：总调用多的排前面（没调用的沉底，一眼看出重点） */
+    const folders = [...item.gmap.entries()].map(([folder, list]) => {
+      const weight = list.reduce((s, n) => s + (touch.get(n.id) || 0), 0);
+      return { folder, list: list.slice().sort((a, b) => (touch.get(b.id) || 0) - (touch.get(a.id) || 0)), weight };
+    }).sort((a, b) => b.weight - a.weight || String(a.folder).localeCompare(String(b.folder)));
+    let cx = innerX, cy = bandY + BAND_HEAD + BAND_PAD, rowH = 0;
+    const layerGroups = [];
+    for (const f of folders) {
+      const key = "g:" + lid + "::" + f.folder;
+      const collapsed = groupCollapsed(key);
+      const cols = innerCols;
+      const usedCols = collapsed ? 0 : Math.min(cols, f.list.length);
+      const rowsN = Math.max(1, Math.ceil(f.list.length / cols));
+      /* 折叠框 = 一个模块框；展开框按「实际列数」定宽，不再一律占满整列（那是「偏宽」的来源） */
+      const w = collapsed ? collapsedW
+        : Math.max(120, usedCols * CARD_W + (usedCols - 1) * CARD_GX + GROUP_PAD * 2);
+      const h = collapsed ? 46 : GROUP_HEAD + GROUP_PAD * 2 + rowsN * CARD_H + (rowsN - 1) * CARD_GY;
+      if (cx > innerX && cx + w > innerX + innerW + 1) { cx = innerX; cy += rowH + GROUP_GAP; rowH = 0; }
+      /* 组/层各有独立偏移：折叠组没有子卡片，只能靠组的偏移来挪动 */
+      const goff = S.groupOff[key] || { x: 0, y: 0 };
+      const loff = S.layerOff[lid] || { x: 0, y: 0 };
+      const gx = cx + goff.x + loff.x, gy = cy + goff.y + loff.y;
+      const g = {
+        key, layer: lid, folder: f.folder, name: groupLabel(f.folder), color,
+        x: gx, y: gy, w, h, count: f.list.length,
+        calls: Math.round(f.weight / 2), collapsed, ids: f.list.map(n => n.id), baseX: cx, baseY: cy,
+        goff, loff,
+      };
+      const kids = [];
+      f.list.forEach((n, i) => {
+        groupOf.set(n.id, key);
+        if (collapsed) return;
+        const off = S.modOff[n.id] || { x: 0, y: 0 };
+        /* 卡片坐标只锚定排版原点 gx/gy + 自身偏移，不引用 g.x/g.w：
+           否则「框按卡片撑大 → 卡片坐标又跟着框走」会形成正反馈，拖一下抖三下 */
+        const c = {
+          n, id: n.id, layer: lid, group: key, kind: "card",
+          x: gx + GROUP_PAD + (i % cols) * (CARD_W + CARD_GX) + off.x,
+          y: gy + GROUP_HEAD + GROUP_PAD + Math.floor(i / cols) * (CARD_H + CARD_GY) + off.y,
+          w: CARD_W, h: CARD_H,
+        };
+        cards.set(n.id, c); kids.push(c);
+      });
+      /* 外框 = 所有子卡片的最外圈 + 标题条 + 内边距；向外拖框自己长，向内拖框自己缩回 */
+      if (!collapsed) {
+        let minX = gx, minY = gy, maxX = gx + w, maxY = gy + h;
+        for (const c of kids) {
+          minX = Math.min(minX, c.x - GROUP_PAD);
+          minY = Math.min(minY, c.y - GROUP_HEAD - GROUP_PAD);
+          maxX = Math.max(maxX, c.x + c.w + GROUP_PAD);
+          maxY = Math.max(maxY, c.y + c.h + GROUP_PAD);
+        }
+        g.x = minX; g.y = minY; g.w = maxX - minX; g.h = maxY - minY;
+      }
+      groups.set(key, g);
+      layerGroups.push(g);
+      /* 换行/推进用「排版宽度」而不是撑大后的 g.w，否则一张卡拖出去会把整层邻居全部挤走 */
+      cx += w + GROUP_GAP;
+      rowH = Math.max(rowH, h);
+    }
+    /* 层外框 = 层头 + 所有组框的最外圈：组往外拖，层跟着扩；组缩回来，层跟着收 */
+    const loffB = S.layerOff[lid] || { x: 0, y: 0 };
+    let minX = innerX + loffB.x, minY = bandY + loffB.y;
+    let maxX = innerX + loffB.x + collapsedW, maxY = bandY + loffB.y + BAND_HEAD + BAND_PAD + 46;
+    for (const g of layerGroups) {
+      minX = Math.min(minX, g.x - BAND_PAD);
+      minY = Math.min(minY, g.y - BAND_PAD);
+      maxX = Math.max(maxX, g.x + g.w + BAND_PAD);
+      maxY = Math.max(maxY, g.y + g.h + BAND_PAD);
+    }
+    bands.push({
+      id: lid, name: item.l.name || lid, color, x: minX, y: minY,
+      w: maxX - minX, h: maxY - minY,
+      count: folderCount(item.gmap), calls: item.calls, collapsed: layerCollapsed(lid),
+    });
+    y = maxY + BAND_GAP;
+  }
+  /* 3) 边：同组内部 = 文件边；任一端口折叠 = 聚合到组框 */
+  const edges = [], groupAgg = new Map();
+  for (const r of agg.values()) {
+    const ga = groupOf.get(r.a), gb = groupOf.get(r.b);
+    if (!ga || !gb) continue;
+    /* 同组内部（展开时）画文件级连线；折叠时内部线全部隐藏 */
+    if (ga === gb) {
+      if (!groupCollapsed(ga)) edges.push({ a: r.a, b: r.b, w: r.w, kind: "file" });
+      continue;
+    }
+    if (groupCollapsed(ga) || groupCollapsed(gb)) {
+      const key = ga < gb ? ga + "|" + gb : gb + "|" + ga;
+      let g = groupAgg.get(key);
+      if (!g) groupAgg.set(key, (g = { a: ga, b: gb, w: 0, kind: "group" }));
+      g.w += r.w;
+    } else {
+      edges.push({ a: r.a, b: r.b, w: r.w, kind: "file" });
+    }
+  }
+  for (const g of groupAgg.values()) edges.push(g);
+  edges.sort((a, b) => b.w - a.w);
+  const capped = edges.slice(0, 1500);
+  const layout = {
+    bands, groups, cards, edges: capped, groupOf, boxW, boxCols,
+    height: y + DOM_PAD, cols: innerCols, boxW, total: mods.length,
+  };
+  D.domCache = { ver: S.domainVer || 0, w: W, off: offKey, layout };
+  return layout;
+}
+function folderCount(gmap) {
+  let s = 0;
+  for (const list of gmap.values()) s += list.length;
+  return s;
+}
+function domainHit(x, y) {
+  const L = domainLayout();
+  const zoom = S.domainZoom || 1;
+  const wx = (x - (S.domainPanX || 0)) / zoom, wy = (y - (S.domainPanY || 0)) / zoom;
+  /* 层头（点击整层收起/展开） */
+  for (const b of L.bands) {
+    if (wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + BAND_HEAD)
+      return { kind: "layerhead", id: "layer:" + b.id, band: b };
+  }
+  /* 卡片优先（展开后要点得中文件）；组框整块都能拖——包含标题条、内边距和卡片之间的空隙，
+     这样「拖这个框」在展开/收起两种形态下都成立，不会出现「明明抓住框却只是平移画布」 */
+  for (const c of L.cards.values())
+    if (wx >= c.x - 4 && wx <= c.x + c.w + 4 && wy >= c.y - 4 && wy <= c.y + c.h + 4)
+      return { kind: "card", id: c.id, card: c, n: c.n };
+  for (const g of L.groups.values()) {
+    if (wx >= g.x && wx <= g.x + g.w && wy >= g.y && wy <= g.y + g.h) {
+      const head = wy <= g.y + (g.collapsed ? g.h : GROUP_HEAD + GROUP_PAD);
+      return { kind: "group", id: g.key, group: g, head };
+    }
+  }
+  return null;
+}
+/* 初次进入领域图：按内容宽度贴合，一屏先看到所有层 */
+function fitDomain() {
+  const L = domainLayout();
+  if (!L.bands.length) return;
+  let w = 0;
+  for (const b of L.bands) w = Math.max(w, b.w);
+  S.domainZoom = clamp((W - 16) / Math.max(340, w), 0.3, 1.15);
+  S.domainPanX = 8; S.domainPanY = 4;
+  touchDomain();
+}function toggleDomainGroup(key) {
+  if (!key) return;
+  S.domainCollapsed = { ...S.domainCollapsed, [key]: !groupCollapsed(key) };
+  touchDomain(); sync();
+}
+function toggleLayerBand(lid) {
+  const key = "layer:" + lid;
+  S.domainCollapsed = { ...S.domainCollapsed, [key]: !S.domainCollapsed[key] };
+  touchDomain(); sync();
+}
+function setDomainZoom(z, cx, cy) {
+  const old = S.domainZoom || 1;
+  const next = clamp(z, 0.25, 2.6);
+  const mx = cx == null ? W / 2 : cx, my = cy == null ? H / 2 : cy;
+  const k = next / old;
+  S.domainPanX = mx - (mx - (S.domainPanX || 0)) * k;
+  S.domainPanY = my - (my - (S.domainPanY || 0)) * k;
+  S.domainZoom = next;
+  touchDomain(); sync();
+}
+function collapseAllDomain(flag) {
+  const keys = [...domainLayout().groups.keys()];
+  S.domainCollapsed = {};
+  for (const k of keys) S.domainCollapsed[k] = !!flag;
+  touchDomain(); sync();
+}
+/* ── §B6 路径追踪：以节点为中心的上下游链（不含 contains 结构边） ─ */
+function traceAdj() {
+  if (D.traceAdj) return D.traceAdj;
+  const down = new Map(), up = new Map();
+  for (const e of D.edges) {
+    if (e.type === "contains") continue;
+    if (!down.has(e.source)) down.set(e.source, []);
+    down.get(e.source).push({ id: e.target, type: e.type });
+    if (!up.has(e.target)) up.set(e.target, []);
+    up.get(e.target).push({ id: e.source, type: e.type });
+  }
+  D.traceAdj = { down, up };
+  return D.traceAdj;
+}
+/* 从 id 出发一路走到「没有出边（终点）」或「没有入边（起点）」，
+   返回每条链的 ids/types；maxLen 防环/防爆炸，cap 限制分支数。 */
+function traceEnds(id, cap, maps) {
+  const { up, down } = maps || traceAdj();
+  cap = cap || 10;
+  const norm = x => (typeof x === "object" ? x : { id: x, type: "call" });
+  const walk = (next, maxLen) => {
+    const out = [], acc = [id], tps = [], seen = new Set([id]);
+    const go = (cur) => {
+      if (out.length >= cap) return;
+      const nbs = (next.get(cur) || []).map(norm);
+      if (!nbs.length || acc.length >= maxLen) { out.push({ ids: acc.slice(), types: tps.slice() }); return; }
+      for (const nb of nbs) {
+        if (seen.has(nb.id)) continue;
+        seen.add(nb.id); acc.push(nb.id); tps.push(nb.type);
+        go(nb.id);
+        acc.pop(); tps.pop(); seen.delete(nb.id);
+        if (out.length >= cap) return;
+      }
+    };
+    go(id);
+    return out;
+  };
+  return { ups: walk(up, 9), downs: walk(down, 9) };
+}
+/* 经过该节点的完整路径：起点 …→ id →… 终点（上/下游笛卡尔积，去重，最多 24 条） */
+function chainsThrough(id, cap, maps) {
+  const { ups, downs } = traceEnds(id, 8, maps);
+  const out = [], seen = new Set();
+  for (const u of ups) for (const d of downs) {
+    const ids = [...u.ids.slice(1).reverse(), id, ...d.ids.slice(1)];
+    if (ids.length < 2) continue;
+    const key = ids.join("\u0001");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ids, types: [...u.types.slice().reverse(), ...d.types] });
+    if (out.length >= (cap || 24)) return out;
+  }
+  return out;
+}

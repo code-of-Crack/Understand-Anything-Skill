@@ -1,0 +1,413 @@
+{
+  "project": {
+    "name": "ua-demo",
+    "description": "流水线验证用的小型多语言仓库",
+    "languages": [
+      "go",
+      "json",
+      "markdown",
+      "python",
+      "typescript"
+    ],
+    "frameworks": [
+      "React",
+      "Vite"
+    ]
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "language": "markdown",
+      "fileCategory": "docs",
+      "nodeType": "document",
+      "sizeLines": 10,
+      "sizeBytes": 194
+    },
+    {
+      "path": "main.go",
+      "language": "go",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 12,
+      "sizeBytes": 110
+    },
+    {
+      "path": "package.json",
+      "language": "json",
+      "fileCategory": "config",
+      "nodeType": "config",
+      "sizeLines": 13,
+      "sizeBytes": 226
+    },
+    {
+      "path": "internal/greet/greet.go",
+      "language": "go",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 6,
+      "sizeBytes": 74
+    },
+    {
+      "path": "pkg/core.py",
+      "language": "python",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 14,
+      "sizeBytes": 247
+    },
+    {
+      "path": "pkg/util.py",
+      "language": "python",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 3,
+      "sizeBytes": 83
+    },
+    {
+      "path": "src/app.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 15,
+      "sizeBytes": 318
+    },
+    {
+      "path": "src/index.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 9,
+      "sizeBytes": 171
+    },
+    {
+      "path": "src/utils.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "nodeType": "file",
+      "sizeLines": 8,
+      "sizeBytes": 173
+    }
+  ],
+  "nodes": [
+    {
+      "id": "document:README.md",
+      "type": "document",
+      "name": "README.md",
+      "filePath": "README.md",
+      "language": "markdown",
+      "fileCategory": "docs",
+      "sizeLines": 10,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "file:main.go",
+      "type": "file",
+      "name": "main.go",
+      "filePath": "main.go",
+      "language": "go",
+      "fileCategory": "code",
+      "sizeLines": 12,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "config:package.json",
+      "type": "config",
+      "name": "package.json",
+      "filePath": "package.json",
+      "language": "json",
+      "fileCategory": "config",
+      "sizeLines": 13,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "file:internal/greet/greet.go",
+      "type": "file",
+      "name": "greet.go",
+      "filePath": "internal/greet/greet.go",
+      "language": "go",
+      "fileCategory": "code",
+      "sizeLines": 6,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "file:pkg/core.py",
+      "type": "file",
+      "name": "core.py",
+      "filePath": "pkg/core.py",
+      "language": "python",
+      "fileCategory": "code",
+      "sizeLines": 14,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "file:pkg/util.py",
+      "type": "file",
+      "name": "util.py",
+      "filePath": "pkg/util.py",
+      "language": "python",
+      "fileCategory": "code",
+      "sizeLines": 3,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "file:src/app.ts",
+      "type": "file",
+      "name": "app.ts",
+      "filePath": "src/app.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "sizeLines": 15,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "file:src/index.ts",
+      "type": "file",
+      "name": "index.ts",
+      "filePath": "src/index.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "sizeLines": 9,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "file:src/utils.ts",
+      "type": "file",
+      "name": "utils.ts",
+      "filePath": "src/utils.ts",
+      "language": "typescript",
+      "fileCategory": "code",
+      "sizeLines": 8,
+      "summary": "",
+      "tags": [],
+      "complexity": "low"
+    },
+    {
+      "id": "function:main.go:main",
+      "type": "function",
+      "name": "main",
+      "filePath": "main.go",
+      "line": 9,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "function:internal/greet/greet.go:Hello",
+      "type": "function",
+      "name": "Hello",
+      "filePath": "internal/greet/greet.go",
+      "line": 3,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "class:pkg/core.py:Greeter",
+      "type": "class",
+      "name": "Greeter",
+      "filePath": "pkg/core.py",
+      "line": 4,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "function:pkg/core.py:run",
+      "type": "function",
+      "name": "run",
+      "filePath": "pkg/core.py",
+      "line": 12,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "function:pkg/util.py:slugify",
+      "type": "function",
+      "name": "slugify",
+      "filePath": "pkg/util.py",
+      "line": 1,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "class:src/app.ts:App",
+      "type": "class",
+      "name": "App",
+      "filePath": "src/app.ts",
+      "line": 3,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "function:src/app.ts:createApp",
+      "type": "function",
+      "name": "createApp",
+      "filePath": "src/app.ts",
+      "line": 12,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "function:src/index.ts:main",
+      "type": "function",
+      "name": "main",
+      "filePath": "src/index.ts",
+      "line": 4,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "function:src/utils.ts:log",
+      "type": "function",
+      "name": "log",
+      "filePath": "src/utils.ts",
+      "line": 1,
+      "summary": "",
+      "tags": []
+    },
+    {
+      "id": "function:src/utils.ts:formatName",
+      "type": "function",
+      "name": "formatName",
+      "filePath": "src/utils.ts",
+      "line": 5,
+      "summary": "",
+      "tags": []
+    }
+  ],
+  "edges": [
+    {
+      "source": "file:main.go",
+      "target": "function:main.go:main",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:internal/greet/greet.go",
+      "target": "function:internal/greet/greet.go:Hello",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:pkg/core.py",
+      "target": "class:pkg/core.py:Greeter",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:pkg/core.py",
+      "target": "function:pkg/core.py:run",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:pkg/util.py",
+      "target": "function:pkg/util.py:slugify",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:src/app.ts",
+      "target": "class:src/app.ts:App",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:src/app.ts",
+      "target": "function:src/app.ts:createApp",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:src/index.ts",
+      "target": "function:src/index.ts:main",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:src/utils.ts",
+      "target": "function:src/utils.ts:log",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:src/utils.ts",
+      "target": "function:src/utils.ts:formatName",
+      "type": "contains",
+      "weight": 1.0
+    },
+    {
+      "source": "file:main.go",
+      "target": "file:internal/greet/greet.go",
+      "type": "imports",
+      "weight": 0.7
+    },
+    {
+      "source": "file:src/app.ts",
+      "target": "file:src/utils.ts",
+      "type": "imports",
+      "weight": 0.7
+    },
+    {
+      "source": "file:src/index.ts",
+      "target": "file:src/app.ts",
+      "type": "imports",
+      "weight": 0.7
+    },
+    {
+      "source": "file:src/index.ts",
+      "target": "file:src/utils.ts",
+      "type": "imports",
+      "weight": 0.7
+    },
+    {
+      "source": "function:main.go:main",
+      "target": "function:internal/greet/greet.go:Hello",
+      "type": "calls",
+      "weight": 0.8
+    },
+    {
+      "source": "function:pkg/core.py:run",
+      "target": "class:pkg/core.py:Greeter",
+      "type": "calls",
+      "weight": 0.8
+    },
+    {
+      "source": "class:src/app.ts:App",
+      "target": "function:src/utils.ts:formatName",
+      "type": "calls",
+      "weight": 0.8
+    },
+    {
+      "source": "function:src/app.ts:createApp",
+      "target": "class:src/app.ts:App",
+      "type": "calls",
+      "weight": 0.8
+    },
+    {
+      "source": "function:src/index.ts:main",
+      "target": "function:src/app.ts:createApp",
+      "type": "calls",
+      "weight": 0.8
+    },
+    {
+      "source": "function:src/index.ts:main",
+      "target": "function:src/utils.ts:log",
+      "type": "calls",
+      "weight": 0.8
+    }
+  ]
+}

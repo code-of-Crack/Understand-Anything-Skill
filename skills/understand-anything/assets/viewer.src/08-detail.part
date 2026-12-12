@@ -1,0 +1,202 @@
+
+/* ── §F1 节点详情（唯一的详情渲染处） ───────────────────────────── */
+function compColor(c) {
+  const v = COMPLEXITY_COLOR[c] || "--accent-dim";
+  return v.startsWith("--") ? cssv(v) : v;
+}
+function edgeLabel(type, dir) {
+  const pair = EDGE_ZH[type];
+  if (S.lang === "zh") return pair ? pair[dir === "out" ? 0 : 1] : edgeFallback(type, dir);
+  const base = String(type || "related").replace(/_/g, " ");
+  return dir === "out" ? base : base + " (reverse)";
+}
+function edgeFallback(type, dir) {
+  const base = String(type || "related").replace(/_/g, " ");
+  return dir === "out" ? base : base + "（反向）";
+}
+function nodeInfoHtml(n) {
+  if (!n) return `<div class="empty">${esc(t("selectNode"))}</div>`;
+  const cons = D.byNode.get(n.id) || [];
+  const contains = cons.filter(c => c.e.type === "contains" && c.dir === "out");
+  const others = cons.filter(c => !(c.e.type === "contains" && c.dir === "out"));
+  const color = typeColor(n.type);
+  const hasTests = (n.tags || []).includes("tested");
+  const km = n.knowledgeMeta || {};
+  const dm = n.domainMeta || {};
+  const history = S.history.slice(-3).map((id, i) => {
+    const h = D.byId.get(id);
+    return `<span class="cb" data-hist="${i}" style="cursor:pointer;color:var(--accent)">${esc(h ? h.name : id)}</span>`;
+  }).join('<span class="cs"> › </span>');
+  return `<div class="pane">
+    ${history ? `<div class="row" style="font-size:11.5px;margin-bottom:8px">
+      <span style="cursor:pointer;color:var(--muted)" data-act="goBack">← ${esc(t("back"))}</span>
+      <span style="color:var(--muted)">${history} <span class="cs"> › </span>
+      <b style="color:var(--text);font-weight:500">${esc(n.name || n.id)}</b></span></div>` : ""}
+    <div class="badges">
+      <span class="badge" style="color:${color}">${esc(typeLabel(n.type) || n.type)}</span>
+      ${n.complexity ? `<span class="badge" style="color:${compColor(n.complexity)}">${esc(t(n.complexity))}</span>` : ""}
+      ${hasTests ? `<span class="badge" style="color:var(--n-function)">${esc(t("tested"))}</span>` : ""}
+      ${S.persona === "deep" ? `<span class="badge" style="color:var(--accent)">${esc(t("degIn"))}  · ${esc(t("degOut"))} </span>` : ""}
+    </div>
+    <div id="nodeHead">
+      <div class="t"><h2 style="font-size:19px">${esc(n.name || n.id)}</h2></div>
+      <button class="btn sm" data-act="focus" title="${esc(t("focus"))}"
+        style="width:auto;padding:4px 9px">${S.focus === n.id ? esc(t("unfocus")) : esc(t("focus"))}</button>
+    </div>
+    ${traceHtml(n)}
+    ${n.filePath ? `<div class="fileline" data-act="openCode" title="${esc(t("openCode"))}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+        style="width:12px;height:12px;flex:none"><path d="M5 4l-3 4 3 4M11 4l3 4-3 4"/></svg>
+      <span class="p">${esc(n.filePath)}${n.lineRange ? ":" + n.lineRange[0] + "-" + n.lineRange[1] : (n.line ? ":" + n.line : "")}</span>
+      <span style="flex:none;font-size:10px;opacity:.8">${esc(t("openCode"))}</span></div>` : ""}
+    <p>${esc(n.summary || "")}</p>
+    ${n.languageNotes ? `<button class="sec open" data-fold="lang"><span class="ch">›</span>${esc(t("languageConcepts"))}</button>
+      <div class="langbox" data-foldbody="lang">${esc(n.languageNotes)}</div>` : ""}
+    ${(n.tags || []).length ? `<h3>${esc(t("tags"))}</h3><div class="pills">
+      ${n.tags.map(x => `<span class="pill${x === "tested" ? " acc" : ""}">${esc(x)}</span>`).join("")}</div>` : ""}
+    ${n.type === "article" || n.type === "entity" || n.type === "topic" || n.type === "claim" || n.type === "source"
+      ? knowledgeHtml(n, km) : ""}
+    ${dm && (dm.entities || dm.businessRules || dm.entryPoint || dm.steps)
+      ? domainMetaHtml(n, dm) : ""}
+    ${S.persona !== "overview" && contains.length ? `<h3>${esc(t("definedIn"))} · ${contains.length}</h3>
+      <div class="kcards">${contains.map(c => {
+        const o = D.byId.get(c.other) || {};
+        return `<div class="kc" data-node="${esc(c.other)}">
+          <div class="a"><i class="dot" style="background:${typeColor(o.type)};color:${typeColor(o.type)}"></i>
+            <span>${esc(o.name || c.other)}</span>
+            <span class="pill" style="margin-left:auto">${esc(typeLabel(o.type) || o.type)}</span></div>
+          ${o.summary ? `<div class="b">${esc(o.summary)}</div>` : ""}</div>`;
+      }).join("")}</div>` : ""}
+    <h3>${esc(t("connections"))} · ${others.length}</h3>
+    <div>${others.length ? others.map(c => {
+      const o = D.byId.get(c.other) || {};
+      return `<button class="conn" data-node="${esc(c.other)}">
+        <span class="dir">${c.dir === "out" ? "→" : "←"}</span>
+        <span class="lb">${esc(edgeLabel(c.e.type, c.dir))}</span>
+        <span class="nm">${esc(o.name || c.other)}</span></button>`;
+    }).join("") : `<div class="sub">—</div>`}</div>
+    ${S.persona === "overview" ? `<div class="sub">${esc(t("overviewHint"))}</div>` : impactHtml(n)}
+  </div>`;
+}
+function knowledgeHtml(n, km) {
+  const out = D.byNode.get(n.id) || [];
+  const cat = out.find(c => c.e.type === "categorized_under" && c.dir === "out");
+  const wikis = km.wikilinks || [];
+  const back = out.filter(c => c.e.type === "related" && c.dir === "in")
+    .map(c => D.byId.get(c.other)).filter(Boolean);
+  return `${cat ? `<h3>${esc(t("category"))}</h3><div class="pills">
+      <span class="pill acc">${esc((D.byId.get(cat.other) || {}).name || cat.other)}</span></div>` : ""}
+    ${wikis.length ? `<h3>${esc(t("wikilinks"))} · ${wikis.length}</h3><div class="pills">
+      ${wikis.slice(0, 20).map(w => `<span class="pill">${esc(w)}</span>`).join("")}</div>` : ""}
+    ${back.length ? `<h3>${esc(t("backlinks"))} · ${back.length}</h3><div class="kcards">
+      ${back.slice(0, 12).map(o => `<div class="kc" data-node="${esc(o.id)}">
+        <div class="a">${esc(o.name)}</div></div>`).join("")}</div>` : ""}
+    ${km.content ? `<h3>${esc(t("preview"))}</h3>
+      <div class="codeblock" style="max-height:260px;overflow:auto">${esc(String(km.content).slice(0, 1500))}${String(km.content).length > 1500 ? "\\n" + esc(t("truncated")) : ""}</div>` : ""}`;
+}
+function domainMetaHtml(n, dm) {
+  const steps = (D.byNode.get(n.id) || []).filter(c => c.e.type === "flow_step" && c.dir === "out")
+    .sort((a, b) => (a.e.weight || 0) - (b.e.weight || 0));
+  return `${(dm.entities || []).length ? `<h3>${esc(t("entities"))}</h3><div class="pills">
+      ${dm.entities.map(e => `<span class="pill">${esc(e)}</span>`).join("")}</div>` : ""}
+    ${(dm.businessRules || []).length ? `<h3>${esc(t("businessRules"))}</h3><div class="md"><ul>
+      ${dm.businessRules.map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>` : ""}
+    ${dm.entryPoint ? `<h3>${esc(t("entryPoint"))}</h3>
+      <div class="codeblock">${esc(dm.entryPoint)}</div>` : ""}
+    ${steps.length ? `<h3>${esc(t("steps"))} · ${steps.length}</h3>
+      ${steps.map((c, i) => {
+        const o = D.byId.get(c.other) || {};
+        return `<div class="conn" data-node="${esc(c.other)}"><span class="dir">${i + 1}.</span>
+          <span class="nm">${esc(o.name || c.other)}</span></div>`;
+      }).join("")}` : ""}
+    ${dm.filePath && steps.length === 0 ? `<h3>${esc(t("implementation"))}</h3>
+      <div class="codeblock">${esc(dm.filePath)}${dm.lineRange ? ":" + dm.lineRange[0] + "-" + dm.lineRange[1] : ""}</div>` : ""}`;
+}
+/* 影响面：从当前节点出发的上游/下游可达集合（排除 contains 结构边） */
+function impactOf(id, hops) {
+  const up = new Map([[id, 0]]), down = new Map([[id, 0]]);
+  const walk = (dir) => {
+    let frontier = [id];
+    const dist = dir === "up" ? up : down;
+    for (let h = 1; h <= hops; h++) {
+      const next = [];
+      for (const cur of frontier) {
+        for (const c of D.byNode.get(cur) || []) {
+          if (c.e.type === "contains") continue;
+          const outgoing = c.dir === "out";
+          if (dir === "up" ? !(c.dir === "in") : !outgoing) continue;
+          if (dist.has(c.other)) continue;
+          dist.set(c.other, h); next.push(c.other);
+        }
+      }
+      frontier = next;
+      if (!frontier.length) break;
+    }
+  };
+  walk("up"); walk("down");
+  up.delete(id); down.delete(id);
+  return { up, down };
+}
+function impactHtml(n) {
+  const { up, down } = impactOf(n.id, 3);
+  if (!up.size && !down.size) return "";
+  const list = (m) => [...m.entries()].slice(0, 5).map(([id]) =>
+    `<span class="pill" data-node="${esc(id)}" style="cursor:pointer">${esc((D.byId.get(id) || {}).name || id)}</span>`).join("");
+  return `<h3>${esc(t("impact"))}</h3>
+    <div class="grid4" style="gap:6px">
+      <div class="stat" style="padding:7px 9px"><div class="v" style="font-size:16px;color:#ffb861">${up.size}</div>
+        <div class="l">${esc(t("impactUp"))}</div></div>
+      <div class="stat" style="padding:7px 9px"><div class="v" style="font-size:16px;color:#6cc4ff">${down.size}</div>
+        <div class="l">${esc(t("impactDown"))}</div></div>
+    </div>
+    <div class="pills" style="margin-top:8px">${list(up)}${list(down)}</div>`;
+}
+/* ── §F2 路径追踪面板（唯一：上下游层级 + 经过该节点的路径） ────── */
+function nodeName(id) { const n = D.byId.get(id); return n ? (n.name || n.id) : id; }
+function traceHtml(n) {
+  const tr = S.trace;
+  if (!tr || tr.id !== n.id) {
+    return `<div class="trace-box">
+      <div class="trace-head"><b>${esc(t("trace"))}</b>
+        <span style="margin-left:auto"></span>
+        <button class="btn sm" data-act="traceStart" style="width:auto;padding:3px 8px">${esc(t("trace"))}</button>
+      </div>
+      <div class="sub" style="margin:5px 0 0">${esc(t("pathsThrough"))}</div></div>`;
+  }
+  /* 领域图看模块路径；结构/知识图看节点路径 */
+  const domain = S.view === "domain";
+  const modId = domain ? (moduleIdOf(n, moduleIndex()) || n.id) : n.id;
+  const chains = domain ? moduleChainsThrough(modId, 20) : chainsThrough(n.id, 24);
+  const ring = traceState() || new Map();
+  let upN = 0, downN = 0;
+  for (const v of ring.values()) { if (v.dir === "up") upN++; else if (v.dir === "down") downN++; }
+  const open = tr.open !== false;
+  const rows = chains.map((c, i) => {
+    const on = Array.isArray(tr.chainIds) && tr.chainIds.length === c.ids.length &&
+      c.ids.every((id, k) => tr.chainIds[k] === id);
+    const head = c.ids[0], tail = c.ids[c.ids.length - 1];
+    const mid = c.ids.slice(1, -1);
+    return `<button class="chain ${on ? "on" : ""}" data-chain="${i}">
+      <span class="nm">${esc(nodeName(head))}</span>
+      ${mid.length ? `<span class="arw">→ …${mid.length}→</span>` : `<span class="arw">→</span>`}
+      <span class="nm" style="color:var(--accent)">${esc(nodeName(tail))}</span></button>`;
+  }).join("");
+  return `<div class="trace-box">
+    <div class="trace-head"><b>${esc(t("trace"))}</b>
+      <span style="color:var(--muted)">${esc(tr.up)}/${esc(tr.down)} ${esc(t("levels"))}</span>
+      <button class="ic" data-act="traceOff" style="margin-left:auto;width:20px;height:20px;border-radius:4px;color:var(--muted)">✕</button></div>
+    <div class="trace-levels">
+      <div class="trace-lv"><i class="dot" style="background:#ffb861;color:#ffb861"></i>${esc(t("traceUp"))}
+        <div class="stepper"><button data-act="traceUpMinus">−</button><span class="n">${tr.up}</span>
+          <button data-act="traceUp">+</button></div></div>
+      <div class="trace-lv"><i class="dot" style="background:#6cc4ff;color:#6cc4ff"></i>${esc(t("traceDown"))}
+        <div class="stepper"><button data-act="traceDownMinus">−</button><span class="n">${tr.down}</span>
+          <button data-act="traceDown">+</button></div></div>
+    </div>
+    <div class="sub" style="margin:6px 0 4px">${esc(t("traceUp"))} ${upN} · ${esc(t("traceDown"))} ${downN}</div>
+    <button class="sec ${open ? "open" : ""}" data-fold="chains">
+      <span class="ch">›</span>${esc(t("pathsThrough"))} · ${chains.length}</button>
+    <div data-foldbody="chains" class="${open ? "" : "hidden"}">
+      ${chains.length ? rows : `<div class="sub" style="padding:4px 2px">${esc(t("noPaths"))}</div>`}
+    </div></div>`;
+}

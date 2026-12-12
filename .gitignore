@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 分析产物：本仓库自身不提交 .ua；tests/fixtures 下的 .ua 是测试夹具，必须保留
+/skills/understand-anything/.ua/
+/skills/understand-anything/demo/.ua/
+
+# 本地探针 profile、临时基准页（都会自动重建）
+/skills/understand-anything/demo/_*/
+/skills/understand-anything/demo/*._perf.html*
+
+# 26MB 生成物：克隆后用 ua.py render 重新生成
+/skills/understand-anything/demo/deerflow.html
+
+# 依赖与构建缓存
+node_modules/
+.pytest_cache/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

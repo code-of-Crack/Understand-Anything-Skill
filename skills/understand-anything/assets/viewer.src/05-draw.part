@@ -1,0 +1,975 @@
+
+/* ── §C1 相机与投影 ─────────────────────────────────────────────── */
+const FONT = { sans: "'Inter',system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif", heading: "'DM Serif Display',Georgia,serif", mono: "'JetBrains Mono',Consolas,monospace" };
+/* 相机观感对齐参考版：yaw/pitch 球坐标 + dist 距离，autoSpin 慢自转，target 缓动 */
+const CAM = { yaw: 0.55, pitch: -0.26, dist: 1150, fov: 900, vx: 0, vy: 0, ox: 0, oy: 0, zoom: 1, autoSpin: true };
+const CAMT = { yaw: 0.55, pitch: -0.26, dist: 1150 };
+/* 层配色（12 色循环），与参考版 .ua/dashboard.html 一致 */
+const LAYER_PALETTE = ["#ff9a5c", "#5cc8ff", "#7ee787", "#f2a6ff", "#ffd866", "#ff6b9d",
+  "#5ce1e6", "#c3a6ff", "#b6e05f", "#ffb07c", "#8fb8ff", "#e8c39e"];
+const TYPE_SIZE = { file: 7.2, document: 6.2, config: 5.2, service: 6.6, class: 4.4, function: 2.9 };
+let W = 0, H = 0, DPR = 1;
+const scene = $("scene"), ctx = scene.getContext("2d");
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = scene.clientWidth || window.innerWidth;
+  H = scene.clientHeight || window.innerHeight;
+  scene.width = Math.floor(W * DPR); scene.height = Math.floor(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  makeStars();
+}
+
+/* 背景星点：静态随机 + 极慢闪烁，给点云一层纵深感 */
+let STARS = [];
+function makeStars() {
+  STARS = [];
+  const count = Math.min(420, Math.floor((W * H) / 5200));
+  for (let i = 0; i < count; i++) {
+    STARS.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.25 + 0.25,
+      a: Math.random() * 0.5 + 0.1, p: Math.random() * Math.PI * 2 });
+  }
+}
+function drawStars(time) {
+  ctx.save();
+  ctx.fillStyle = cssv("--text2") || "#cfd6e6";
+  for (const s of STARS) {
+    ctx.globalAlpha = s.a * (0.62 + 0.38 * Math.sin(time * 0.0011 + s.p));
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 6.2832); ctx.fill();
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+/* 预渲染辉光贴图：每帧现画径向渐变会拖垮帧率 */
+const SPRITES = new Map();
+function spriteFor(color) {
+  if (SPRITES.has(color)) return SPRITES.get(color);
+  const size = 96, sp = document.createElement("canvas");
+  sp.width = sp.height = size;
+  const sc = sp.getContext("2d");
+  const g = sc.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, color); g.addColorStop(0.22, color);
+  g.addColorStop(0.46, hexA(color, 0.42)); g.addColorStop(1, hexA(color, 0));
+  sc.fillStyle = g; sc.beginPath(); sc.arc(size / 2, size / 2, size / 2, 0, 6.2832); sc.fill();
+  SPRITES.set(color, sp);
+  return sp;
+}
+function project(n) {
+  const cy = Math.cos(CAM.yaw), sy = Math.sin(CAM.yaw);
+  const cp = Math.cos(CAM.pitch), sp = Math.sin(CAM.pitch);
+  const x = n.px - CAM.vx, y = n.py - CAM.vy, z = n.pz;
+  const rx = x * cy - z * sy, rz0 = x * sy + z * cy;
+  const ry = y * cp - rz0 * sp, rz = y * sp + rz0 * cp;
+  const depth = rz + CAM.dist;
+  n.depth = depth;
+  if (depth < 24) { n.sx = NaN; return false; }
+  const s = CAM.fov / depth * CAM.zoom;
+  n.sx = W / 2 + rx * s + CAM.ox; n.sy = H / 2 + ry * s + CAM.oy; n.scale = s;
+  return true;
+}
+/* ── §C1b 物理动效：弹簧回位 + 采样碰撞 + 星云漂移（渲染位置 px/py/pz） ── */
+let PHYS_CLOCK = 0;
+/* ── 球体内部粒子：拖动知识球时给成员惯性，撞到球壁反弹，松手后阻尼回位 ──
+   只在被标记的节点上跑（最多 SPH_MAX 个），与全局云团物理互不干扰。 */
+const SPH_LIVE = new Set();
+const SPH_MAX = 700;
+function sphAttach(g) {
+  if (!g || !g.nodeIds) return;
+  const ids = g.nodeIds;
+  const stride = Math.max(1, Math.ceil(ids.length / SPH_MAX));
+  for (let i = 0; i < ids.length; i += stride) {
+    const n = D.byId.get(ids[i]);
+    if (!n) continue;
+    n._sph = g;
+    n._lo = { x: n.x - g.cx, y: n.y - g.cy, z: n.z - g.cz };
+    n.vx = 0; n.vy = 0; n.vz = 0;
+    SPH_LIVE.add(n);
+  }
+}
+function stepSphereParticles() {
+  if (!SPH_LIVE.size) return;
+  const dragging = !!(drag && drag.mode === "sphere");
+  const limF = 0.9;
+  for (const n of [...SPH_LIVE]) {
+    const g = n._sph;
+    if (!g) { SPH_LIVE.delete(n); continue; }
+    /* 弹簧 + 阻尼：目标在球内随球移动，粒子留在原地 → 拖球时的滞后就是惯性；
+       松手后收紧弹簧，让余波快点平息（半秒内看得到回弹，之后不拖泥带水） */
+    const k = dragging ? 0.15 : 0.21, damp = dragging ? 0.9 : 0.85;
+    n.vx = (n.vx || 0) * damp + (n.x - n.px) * k;
+    n.vy = (n.vy || 0) * damp + (n.y - n.py) * k;
+    n.vz = (n.vz || 0) * damp + (n.z - n.pz) * k;
+    n.vx = clamp(n.vx, -7, 7); n.vy = clamp(n.vy, -7, 7); n.vz = clamp(n.vz, -7, 7);
+    n.px += n.vx; n.py += n.vy; n.pz += n.vz;
+    /* 球壁：出界即贴壁，径向速度反弹（法向反转 + 能量损失），法向以内保持原速 */
+    const lim = g.R * limF;
+    const dx = n.px - g.cx, dy = n.py - g.cy, dz = n.pz - g.cz;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d > lim && d > 1e-4) {
+      const f = lim / d;
+      n.px = g.cx + dx * f; n.py = g.cy + dy * f; n.pz = g.cz + dz * f;
+      const ux = dx / d, uy = dy / d, uz = dz / d;
+      const vn = n.vx * ux + n.vy * uy + n.vz * uz;
+      if (vn > 0) {
+        n.vx -= 1.55 * vn * ux; n.vy -= 1.55 * vn * uy; n.vz -= 1.55 * vn * uz;
+        n.vx *= 0.86; n.vy *= 0.86; n.vz *= 0.86;
+      }
+    }
+    if (!dragging) {
+      const speed = Math.abs(n.vx) + Math.abs(n.vy) + Math.abs(n.vz);
+      const lag = Math.hypot(n.x - n.px, n.y - n.py, n.z - n.pz);
+      if (speed < 0.06 && lag < 0.5) { n._sph = null; n._lo = null; SPH_LIVE.delete(n); }
+    }
+  }
+}
+function stepPositions(dt) {
+  stepSphereParticles();
+  const nodes = D.nodes, n = nodes.length;
+  const ease = 0.14;
+  /* 拖节点时一跳邻居柔顺避让：只处理邻接表（几十个），不影响帧率 */
+  if (drag && drag.mode === "node" && drag.node) {
+    const nd = drag.node, R = 78, ids = neighborsOf(nd.id);
+    let seen = 0;
+    for (const id of ids) {
+      if (++seen > 80) break;
+      const nb = D.byId.get(id);
+      if (!nb || nb === nd || !Number.isFinite(nb.px)) continue;
+      const dx = nb.px - nd.px, dy = nb.py - nd.py, dz = nb.pz - nd.pz;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.001;
+      if (d >= R) continue;
+      const k = (R - d) / d * 0.2;
+      nb.x += dx * k; nb.y += dy * k; nb.z += dz * k;
+    }
+  }
+  if (!S.phys || n > 2600 || n < 2 || drag || LAYOUT || S.view === "domain") {
+    for (const p of nodes) {
+      if (p._sph) continue;                    // 球体粒子自己积分（含反弹），避免双重缓动
+      if (!Number.isFinite(p.px)) { p.px = p.x; p.py = p.y; p.pz = p.z; }
+      p.px += (p.x - p.px) * ease; p.py += (p.y - p.py) * ease; p.pz += (p.z - p.pz) * ease;
+    }
+    return;
+  }
+  PHYS_CLOCK += Math.min(64, dt || 16);
+  const t = PHYS_CLOCK * 0.001;
+  const sample = n > 1200 ? 8 : n > 400 ? 14 : 24;
+  const stride = Math.max(1, Math.floor(n / sample));
+  const amp = n > 1200 ? 0.05 : 0.11;
+  const knowledge = S.view === "knowledge";
+  const conv = Math.round((PHYS_CLOCK / 16) % 97);
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    if (a._sph) continue;                      // 球体粒子另走步进，不参与全局云团物理
+    if (!Number.isFinite(a.px)) { a.px = a.x; a.py = a.y; a.pz = a.z; }
+    const ph = i * 2.399963;
+    a.vx = (a.vx || 0) * 0.87 + (a.x - a.px) * 0.11;
+    a.vy = (a.vy || 0) * 0.87 + (a.y - a.py) * 0.11;
+    a.vz = (a.vz || 0) * 0.87 + (a.z - a.pz) * 0.11;
+    a.vx += Math.sin(t * 0.9 + ph) * amp;
+    a.vy += Math.cos(t * 1.15 + ph * 1.3) * amp * 0.8;
+    a.vz += Math.sin(t * 0.7 + ph * 0.6) * amp;
+    for (let s = 0; s < sample; s++) {
+      const j = (i + 1 + s * stride + conv) % n;
+      if (j === i) continue;
+      const b = nodes[j];
+      const dx = b.px - a.px, dy = b.py - a.py, dz = b.pz - a.pz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > 676 || d2 < 0.0001) continue;
+      const d = Math.sqrt(d2), push = (26 - d) / d * 0.02;
+      a.vx -= dx * push; a.vy -= dy * push; a.vz -= dz * push;
+    }
+    a.vx = clamp(a.vx, -5, 5); a.vy = clamp(a.vy, -5, 5); a.vz = clamp(a.vz, -5, 5);
+    a.px += a.vx; a.py += a.vy; a.pz += a.vz;
+    if (knowledge && a.comm != null && D.commGroups[a.comm]) {
+      const g = D.commGroups[a.comm];
+      const ox = a.px - g.cx, oy = a.py - g.cy, oz = a.pz - g.cz;
+      const d = Math.hypot(ox, oy, oz), lim = g.R * 0.9;
+      if (d > lim) { const f = lim / d; a.px = g.cx + ox * f; a.py = g.cy + oy * f; a.pz = g.cz + oz * f; }
+    }
+  }
+}
+/* 拖动时把邻居推开：碰撞感而不是硬穿过去 */
+function pushNeighbors(id, radius) {
+  const a = D.byId.get(id);
+  if (!a) return;
+  const near = D.nodes.length > 3000 ? [] : neighborsOf(id);
+  for (const nb of near) {
+    const b = D.byId.get(nb);
+    if (!b) continue;
+    let dx = b.px - a.px, dy = b.py - a.py, dz = b.pz - a.pz;
+    const d2 = dx * dx + dy * dy + dz * dz, min = radius || 26;
+    if (d2 > min * min || d2 < 0.0001) continue;
+    const d = Math.sqrt(d2), push = (min - d) / d * 0.35;
+    b.px += dx * push; b.py += dy * push; b.pz += dz * push;
+    b.x += dx * push; b.y += dy * push; b.z += dz * push;
+    b.vx = (b.vx || 0) + dx * push * 0.03;
+    b.vy = (b.vy || 0) + dy * push * 0.03;
+    b.vz = (b.vz || 0) + dz * push * 0.03;
+  }
+}
+
+/* ── §C2 可见性：所有过滤/画像/详情档位都走这里（唯一入口） ──────── */
+const SYMBOLS = ["function", "class"];
+/* 视角档位：三个档位各自改变「节点集 / 边集 / 标签密度 / 自转」，不是只换名字 */
+const PERSONA_CFG = {
+  overview: { sym: false, coarse: true, labelCap: 180, spin: 0.55 },   // 架构视角：文件级 + 模块依赖
+  learn: { sym: true, coarse: false, labelCap: 320, spin: 1 },          // 学习视角：文件 + 符号 + 全部边
+  deep: { sym: true, coarse: false, labelCap: 560, spin: 0.2 },         // 深入视角：全量 + 更密标签，相机更静
+};
+function personaCfg() { return PERSONA_CFG[S.persona] || PERSONA_CFG.learn; }
+function isVisible(n) {
+  if (!n) return false;
+  if (!personaCfg().sym && SYMBOLS.includes(n.type)) return false;
+  if (S.detail === "file" && SYMBOLS.includes(n.type)) return false;
+  if (n.type === "function" && !S.showFn) return false;
+  if (S.hideTypes.has(n.type)) return false;
+  if (n.complexity && S.hideComplex.has(n.complexity)) return false;
+  const layer = D.layerOf.get(n.id);
+  if (layer && S.hideLayers.has(layer)) return false;
+  if (S.activeLayer && layer && layer !== S.activeLayer) return false;
+  if (S.activeCommunity != null && D.communities.get(n.id) !== S.activeCommunity) return false;
+  if (S.focus) {
+    if (n.id !== S.focus && !neighborsOf(S.focus).has(n.id)) return false;
+  }
+  return true;
+}
+let _nbCache = { id: null, set: new Set() };
+function neighborsOf(id) {
+  if (_nbCache.id === id) return _nbCache.set;
+  const set = new Set();
+  for (const c of D.byNode.get(id) || []) set.add(c.other);
+  _nbCache = { id, set };
+  return set;
+}
+function visibleNodes() { return D.nodes.filter(isVisible).filter(n => Number.isFinite(n.px)); }
+function edgeCategory(type) {
+  return Object.keys(EDGE_CATEGORY).find(c => EDGE_CATEGORY[c].includes(type)) || "semantic";
+}
+function edgeVisible(e) {
+  const a = D.byId.get(e.source), b = D.byId.get(e.target);
+  if (!a || !b || !isVisible(a) || !isVisible(b)) return false;
+  /* 概览只留模块间依赖：containment 这类内部边收起，否则文件级视图还是密密麻麻 */
+  if (personaCfg().coarse && (e.type === "contains" || e.category === "domain")) return false;
+  return !S.hideEdges.has(edgeCategory(e.type));
+}
+
+/* ── §C3 绘制 ───────────────────────────────────────────────────── */
+let HOVER_POS = { x: 0, y: 0 };
+let TRACE = null;   /* 路径追踪集合（traceState 的结果，每帧算一次） */
+/* 标签避让：所有画布内文字都必须先 tryLabel 占位，避免互相压字 */
+let LBL = [];
+function resetLabels() { LBL = []; }
+function tryLabel(x, y, w, h) {
+  if (x < 2 || y < 2 || x + w > W - 2 || y + h > H - 2) return false;
+  for (const b of LBL)
+    if (x < b[2] && x + w > b[0] && y < b[3] && y + h > b[1]) return false;
+  LBL.push([x, y, x + w, y + h]);
+  return true;
+}
+/* 让可见节点自适应填满画布（缩放 + 居中，均为屏幕空间） */
+function fitView(pad) {
+  pad = pad || 0.95;
+  const keep = { z: CAM.zoom, ox: CAM.ox, oy: CAM.oy };
+  CAM.zoom = 1; CAM.ox = 0; CAM.oy = 0;
+  let ok = 0, minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (const n of visibleNodes()) {
+    if (!project(n)) continue;
+    ok++;
+    minX = Math.min(minX, n.sx); maxX = Math.max(maxX, n.sx);
+    minY = Math.min(minY, n.sy); maxY = Math.max(maxY, n.sy);
+  }
+  /* 知识视图：把球体也算进包围盒，否则球壳会超出视口 */
+  if (S.view === "knowledge") {
+    for (const g of D.commGroups) {
+      if (!Number.isFinite(g.cx)) continue;
+      const c = { px: g.cx, py: g.cy, pz: g.cz };
+      if (!project(c)) continue;
+      const r = g.R * c.scale;
+      minX = Math.min(minX, c.sx - r); maxX = Math.max(maxX, c.sx + r);
+      minY = Math.min(minY, c.sy - r); maxY = Math.max(maxY, c.sy + r);
+    }
+  }
+  if (!ok) { CAM.zoom = keep.z; CAM.ox = keep.ox; CAM.oy = keep.oy; return; }
+  const bw = Math.max(90, maxX - minX), bh = Math.max(90, maxY - minY);
+  /* 窄屏（手机）上星云比视口宽得多，0.4 的下限会让右侧节点永远出框 */
+  const z = clamp(Math.min(W * pad / bw, H * pad / bh), 0.18, 3.2);
+  const mx = (minX + maxX) / 2, my = (minY + maxY) / 2;
+  CAM.zoom = z;
+  CAM.ox = -(z * (mx - W / 2));
+  CAM.oy = -(z * (my - H / 2));
+}
+function draw(time) {
+  ctx.clearRect(0, 0, W, H);
+  resetLabels();
+  const bg = ctx.createRadialGradient(W * 0.5, H * 0.42, 40, W * 0.5, H * 0.5, Math.max(W, H) * 0.78);
+  bg.addColorStop(0, cssv("--surface"));
+  bg.addColorStop(1, cssv("--root"));
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  if (S.view !== "domain") drawStars(time || 0);
+  if (!GRAPH) { drawCenterText(t("noGraph")); return; }
+  TRACE = traceState();
+  PATHHOT = pathHotSet();
+  if (S.view === "domain") { drawDomain(); return; }
+  const list = visibleNodes();
+  for (const n of list) project(n);
+  const shown = list.filter(n => Number.isFinite(n.sx));
+  if (S.view === "structural") drawStructural(shown);
+  else drawKnowledgeView(shown);
+  if (S.hover && D.byId.get(S.hover) && Number.isFinite(D.byId.get(S.hover).sx))
+    drawTooltip(D.byId.get(S.hover));
+}
+function drawCenterText(text, sub) {
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = cssv("--muted"); ctx.font = "13px " + FONT.sans;
+  ctx.fillText(text, W / 2, H / 2);
+  if (sub) { ctx.fillStyle = cssv("--border2"); ctx.font = "11px " + FONT.sans;
+    ctx.fillText(sub, W / 2, H / 2 + 20); }
+}
+/* ── 路径模式：依次点击的节点连成一条链，端点高亮邻域、中间点只高亮自己 ── */
+function edgeKey(a, b) { return a < b ? a + "|" + b : b + "|" + a; }
+function pathHotSet() {
+  if (S.clickMode !== "path" || !S.pathNodes.length) return null;
+  const arr = S.pathNodes, nodes = new Set(), edges = new Set();
+  arr.forEach((id, i) => {
+    nodes.add(id);
+    if (i === 0 || i === arr.length - 1)
+      for (const nb of neighborsOf(id)) nodes.add(nb);
+  });
+  for (let i = 0; i + 1 < arr.length; i++) {
+    const p = findPath(arr[i], arr[i + 1]);
+    if (!p || !p.path || !p.path.length) continue;
+    for (const id of p.path) nodes.add(id);
+    for (let j = 0; j + 1 < p.path.length; j++) edges.add(edgeKey(p.path[j], p.path[j + 1]));
+  }
+  return { nodes, edges, ends: new Set([arr[0], arr[arr.length - 1]]), all: new Set(arr) };
+}
+function selContext() {
+  if (S.tour.active && D.tour[S.tour.step]) return new Set(D.tour[S.tour.step].nodeIds);
+  if (PATHHOT) return PATHHOT.nodes;
+  if (S.sel) return new Set([S.sel, ...neighborsOf(S.sel)]);
+  return null;
+}
+/* 聚焦邻域与路径追踪取交集：两种高亮同时开启时只留共同部分。
+   提到模块作用域，因为 drawNodeLabels 也要用它（否则选中节点 + 追踪时绘制会抛 ReferenceError，整块画布变黑）。 */
+let keepFocus = null, keepTrace = null;
+function keepIn(id) {
+  return (!keepFocus || keepFocus.has(id)) && (!keepTrace || keepTrace.has(id));
+}
+function drawStructural(shown) {
+  const focus = selContext();
+  const tr = TRACE;
+  const dim = (focus && !S.tour.active) || (tr && !S.tour.active);
+  keepFocus = focus; keepTrace = tr;
+  const near = 120, far = CAM.dist + 900;
+  const fogOf = d => 1 - clamp((d - near) / (far - near), 0, 1);
+  /* 边：按深度衰减，前后景自然分层 */
+  ctx.lineCap = "round";
+  /* 普通边按 (颜色, 透明度档) 合批：11k 条边只走十几个 path，是大型图最大的提速点 */
+  /* 万级节点时默认不画关系边：整屏细线会把节点淹掉，也和「先看结构再看关系」的阅读顺序相反。
+     选中/悬停/追踪/路径/导览涉及的边永远显示——即「点一下才看关系」。 */
+  const massive = D.nodes.length > 3500 && D.edges.length > 9000;
+  const batches = new Map();
+  for (const e of D.edges) {
+    if (!edgeVisible(e)) continue;
+    const a = D.byId.get(e.source), b = D.byId.get(e.target);
+    if (!Number.isFinite(a.sx) || !Number.isFinite(b.sx)) continue;
+    if (Math.max(a.sx, b.sx) < -120 || Math.min(a.sx, b.sx) > W + 120) continue;
+    if (Math.max(a.sy, b.sy) < -160 || Math.min(a.sy, b.sy) > H + 160) continue;
+    const fog = fogOf((a.depth + b.depth) / 2);
+    const hot = S.sel && (e.source === S.sel || e.target === S.sel);
+    const tourHot = S.tour.active && D.tour[S.tour.step] &&
+      D.tour[S.tour.step].nodeIds.includes(e.source) && D.tour[S.tour.step].nodeIds.includes(e.target);
+    const away = dim && !(keepIn(e.source) && keepIn(e.target));
+    const pathEdge = PATHHOT && PATHHOT.edges.has(edgeKey(e.source, e.target));
+    const traceEdge = tr && tr.has(e.source) && tr.has(e.target) &&
+      (!tr.get(e.source) || tr.get(e.source).dir !== "self" || !tr.get(e.target) || tr.get(e.target).dir !== "self");
+    const nearSel = e.source === S.sel || e.target === S.sel ||
+      e.source === S.hover || e.target === S.hover;
+    if (massive && !(pathEdge || traceEdge || hot || tourHot || nearSel)) continue;
+    if (e._thin && !(pathEdge || traceEdge || hot || tourHot)) continue;
+    if (pathEdge || traceEdge || hot || tourHot) {
+      ctx.beginPath();
+      ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy);
+      if (pathEdge) {
+        ctx.globalAlpha = Math.min(0.98, 0.5 + fog * 0.5);
+        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.1;
+      } else if (traceEdge) {
+        ctx.globalAlpha = Math.min(0.95, 0.35 + fog * 0.6);
+        ctx.strokeStyle = "#f6d48a"; ctx.lineWidth = 1.5;
+      } else if (hot || tourHot) {
+        ctx.globalAlpha = Math.min(0.92, 0.26 + fog * 0.6);
+        ctx.strokeStyle = "#e5b981"; ctx.lineWidth = 1.35;
+      }
+      ctx.stroke();
+    } else {
+      const alpha = Math.max(0.012, fog * (away ? 0.045 : 0.24));
+      const q = Math.max(1, Math.round(alpha * 12));
+      /* 连线按关系类型上色（同色同透明度合批，路径数仍是个位数级） */
+      const cat = edgeCategory(e.type);
+      const color = EDGE_COLOR[cat] || LAYER_COLOR(D.layerOf.get(e.source) || "other");
+      const key = color + "|" + q;
+      let bb = batches.get(key);
+      if (!bb) { bb = { color, alpha: q / 12, pts: [] }; batches.set(key, bb); }
+      bb.pts.push(a.sx, a.sy, b.sx, b.sy);
+    }
+  }
+  for (const bb of batches.values()) {
+    ctx.globalAlpha = bb.alpha; ctx.strokeStyle = bb.color; ctx.lineWidth = D.edges.length > 6000 ? 0.45 : 0.75;
+    ctx.beginPath();
+    for (let i = 0; i < bb.pts.length; i += 4) {
+      ctx.moveTo(bb.pts[i], bb.pts[i + 1]); ctx.lineTo(bb.pts[i + 2], bb.pts[i + 3]);
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  /* 节点：远 → 近（画家算法），辉光贴图 + 实心核 */
+  const order = shown.slice().sort((a, b) => b.depth - a.depth);
+  /* 万级节点且没有任何高亮语义时，实心核按层色合批（fillStyle 切换 8k → 12 次） */
+  const flat = shown.length > 2200 && !TRACE &&
+    !(PATHHOT && PATHHOT.all && PATHHOT.all.size) && !S.tour.active && !S.diff;
+  const buckets = flat ? new Map() : null;
+  for (const n of order) {
+    if (flat && !isPriorityNode(n)) {
+      /* 颜色 + 两档深度：既能合批，又不至于把远景拉成同一个亮度（那样整屏糊成一块） */
+      const band = fogOf(n.depth) > 0.55 ? 1 : 0;
+      const bk = LAYER_COLOR(D.layerOf.get(n.id) || "other") + "|" + band;
+      let b = buckets.get(bk);
+      if (!b) buckets.set(bk, (b = { color: LAYER_COLOR(D.layerOf.get(n.id) || "other"), alpha: band ? 0.92 : 0.55, pts: [] }));
+      b.pts.push(n.sx, n.sy);
+      continue;
+    }
+    const fog = fogOf(n.depth);
+    const sym = SYMBOLS.includes(n.type);
+    const hovered = S.hover === n.id;
+    const r = Math.max(0.6, (TYPE_SIZE[n.type] || 3.2) * n.scale * (hovered ? 1.65 : 1));
+    const color = LAYER_COLOR(D.layerOf.get(n.id) || "other");
+    const glow = sym ? 2.5 : 3.9, core = sym ? 0.44 : 0.58;
+    const isSel = S.sel === n.id;
+    const isTour = S.tour.active && D.tour[S.tour.step] &&
+      D.tour[S.tour.step].nodeIds.includes(n.id);
+    const isHit = S.search.results.length > 0 &&
+      S.search.results.slice(0, 8).some(x => x.node.id === n.id);
+    const inDiffChanged = S.diff && DIFF && (DIFF.changed || []).includes(n.filePath);
+    const inDiffAffected = S.diff && DIFF && (DIFF.affected || []).includes(n.filePath);
+    const away = dim && !keepIn(n.id);
+    /* 辉光：上万节点时只给「有身份」的点画贴图，其余只留实心核 */
+    const light = shown.length > 2200 && !isSel && !hovered && !isPriorityNode(n);
+    ctx.globalAlpha = Math.min(1, (away ? 0.14 : 1) * (0.2 + fog * 0.9) * (sym ? 0.78 : 1));
+    if (!light) ctx.drawImage(spriteFor(color), n.sx - r * glow, n.sy - r * glow, r * glow * 2, r * glow * 2);
+    /* 实心核 */
+    ctx.globalAlpha = Math.min(1, (away ? 0.2 : 1) * (0.34 + fog * 0.78));
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(n.sx, n.sy, Math.max(0.5, r * core), 0, 6.2832); ctx.fill();
+    /* 选中脉冲环 */
+    if (isSel) {
+      ctx.globalAlpha = 0.55 + 0.45 * Math.sin(performance.now() * 0.004);
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(n.sx, n.sy, r * 1.9, 0, 6.2832); ctx.stroke();
+    }
+    /* 语义环：导览 / 差异 / 搜索命中 */
+    let ring = null, ringW = 1.6;
+    if (isTour) { ring = cssv("--accent-dim"); ringW = 2; }
+    else if (inDiffChanged) { ring = "#e05252"; ringW = 2; }
+    else if (inDiffAffected) { ring = "#d4a030"; ringW = 1.5; }
+    else if (tr && tr.has(n.id)) {
+      const dd = tr.get(n.id).dir;
+      ring = dd === "up" ? "#ffb861" : dd === "down" ? "#6cc4ff" : dd === "chain" ? "#f6d48a" : "#ffffff";
+      ringW = dd === "chain" ? 2.2 : 1.8;
+    }
+    else if (PATHHOT && PATHHOT.all.has(n.id)) {
+      ring = PATHHOT.ends.has(n.id) ? "#ffffff" : cssv("--accent-dim");
+      ringW = PATHHOT.ends.has(n.id) ? 2.4 : 1.4;
+    }
+    else if (isHit) { ring = cssv("--accent"); ringW = 1.5; }
+    if (ring) {
+      ctx.globalAlpha = Math.min(1, 0.35 + fog * 0.65);
+      ctx.beginPath(); ctx.arc(n.sx, n.sy, r + 3.2, 0, 6.2832);
+      ctx.strokeStyle = ring; ctx.lineWidth = ringW; ctx.stroke();
+    }
+  }
+  /* 合批的点必须真的画出来：>2200 节点时它们是画面主体，只收点不落笔会让整张图只剩边和标签 */
+  if (flat) {
+    for (const b of buckets.values()) {
+      if (!b.pts.length) continue;
+      ctx.globalAlpha = b.alpha;
+      ctx.fillStyle = b.color;
+      const size = b.alpha > 0.7 ? 2.2 : 1.8;
+      for (let i = 0; i < b.pts.length; i += 2) {
+        ctx.fillRect(b.pts[i] - size / 2, b.pts[i + 1] - size / 2, size, size);
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+  drawNodeLabels(shown, focus, dim);
+}function isPriorityNode(n) {
+  if (S.sel === n.id || n.id === S.hover) return true;
+  if (PATHHOT && PATHHOT.nodes.has(n.id)) return true;
+  if (S.tour.active && D.tour[S.tour.step] && D.tour[S.tour.step].nodeIds.includes(n.id)) return true;
+  return S.search.results.length > 0 && S.search.results.slice(0, 8).some(x => x.node.id === n.id);
+}
+/* 标签：只标文件级节点 + 选中/悬停/导览/搜索命中，其余靠悬停提示，避免糊成一片 */
+function drawNodeLabels(shown, focus, dim) {
+  const near = 120, far = CAM.dist + 900;
+  const list = shown.slice().sort((a, b) =>
+    (isPriorityNode(b) ? 1 : 0) - (isPriorityNode(a) ? 1 : 0) || a.depth - b.depth);
+  ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  /* 档位决定标签预算：概览只标文件，深入把符号名也放出来 */
+  const baseLabels = list.length > 1200 ? 90 : list.length > 500 ? 180 : 320;
+  const maxLabels = Math.round(baseLabels * personaCfg().labelCap / 320);
+  let drawnLabels = 0;
+  for (const n of list) {
+    if (drawnLabels >= maxLabels) break;
+    const pri = isPriorityNode(n);
+    const important = n.type === "file" || n.type === "document" ||
+      n.type === "service" || n.type === "config" ||
+      (personaCfg().labelCap >= 560 && SYMBOLS.includes(n.type));
+    if (!important && !pri) continue;
+    const fog = 1 - clamp((n.depth - near) / (far - near), 0, 1);
+    if (fog < (personaCfg().labelCap >= 560 ? 0.06 : 0.16) && !pri) continue;
+    if (dim && !keepIn(n.id) && !pri) continue;
+    const fs = pri ? clamp(12.5 * n.scale * 1.25, 10.5, 15) : clamp(10.5 * n.scale * 1.4, 9.5, 15);
+    ctx.font = (pri ? "600 " : "400 ") + fs.toFixed(1) + "px " + FONT.sans;
+    ctx.globalAlpha = pri ? 1 : Math.min(0.9, fog * 1.05);
+    const r = Math.max(0.6, (TYPE_SIZE[n.type] || 3.2) * n.scale);
+    const x = n.sx + r * 1.9 + 4, y = n.sy;
+    /* 非重点标签做一次碰撞剔除：参考版靠稀疏布局自然不重叠，我们数据更密 */
+    if (!pri) {
+      const tw = ctx.measureText(n.name || n.id).width;
+      if (!tryLabel(x - 2, y - fs * 0.62, tw + 4, fs * 1.2)) continue;
+    }
+    if (pri) {
+      const tw = ctx.measureText(n.name || n.id).width;
+      ctx.fillStyle = "rgba(8,8,8,.72)";
+      ctx.fillRect(x - 3, y - fs * 0.62, tw + 6, fs * 1.24);
+    } else if (fog > 0.5) {
+      ctx.lineWidth = 3; ctx.strokeStyle = "rgba(8,8,8,.55)";
+      ctx.strokeText(n.name || n.id, x, y);
+    }
+    ctx.fillStyle = pri ? "#ffffff" : cssv("--text2");
+    ctx.fillText(n.name || n.id, x, y);
+    drawnLabels++;
+  }
+  ctx.globalAlpha = 1;
+}
+function dw(w) { return w; }
+function truncate(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+/* 半径按类型定档（参考版 TYPE_SIZE），再乘投影缩放；悬停放大 1.65 */
+function nodeRadius(n) {
+  return TYPE_SIZE[n.type] || 3.2;
+}
+function LAYER_COLOR(id) {
+  const i = D.layerIndex.has(id) ? D.layerIndex.get(id) : 0;
+  return LAYER_PALETTE[i % LAYER_PALETTE.length];
+}
+/* 知识视图：半透明球体包裹每个社区（球心/半径来自 layoutKnowledge），
+   球体可整体拖动（见 06-interact），节点在球内自由摆放但不出球。 */
+function drawKnowledgeView(shown) {
+  const groups = D.commGroups;
+  const spheres = [];
+  for (const g of groups) {
+    if (!Number.isFinite(g.cx)) continue;
+    const c = { px: g.cx, py: g.cy, pz: g.cz };
+    if (!project(c)) continue;
+    const r = g.R * c.scale;
+    if (r < 0.5) continue;
+    g._depth = c.depth;
+    spheres.push({ g, x: c.sx, y: c.sy, r, depth: c.depth });
+  }
+  spheres.sort((a, b) => b.depth - a.depth);
+  const alpha = clamp(S.sphereAlpha == null ? 0.14 : S.sphereAlpha, 0.02, 0.55);
+  for (const s of spheres) {
+    const { g, x, y, r } = s;
+    if (x < -r * 1.6 || x > W + r * 1.6 || y < -r * 1.6 || y > H + r * 1.6) continue;
+    g._sx = x; g._sy = y; g._r = r;
+    /* 体积填充：偏左上高光 + 边缘更浓，像一颗玻璃球 */
+    const grad = ctx.createRadialGradient(x - r * 0.34, y - r * 0.36, r * 0.08, x, y, r);
+    grad.addColorStop(0, hexA(g.color, alpha * 0.5));
+    grad.addColorStop(0.6, hexA(g.color, alpha * 0.3));
+    grad.addColorStop(1, hexA(g.color, alpha * 0.9));
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill();
+    /* 球壳轮廓 */
+    ctx.strokeStyle = hexA(g.color, 0.5); ctx.lineWidth = 1.15;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.stroke();
+    /* 两条经纬椭圆：换视角时也能看出这是一个球而不是一个圆 */
+    const flat = Math.max(0.16, Math.abs(Math.sin(CAM.pitch)));
+    ctx.strokeStyle = hexA(g.color, 0.2); ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.ellipse(x, y, r, Math.max(1, r * flat), 0, 0, 6.2832); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(x, y, Math.max(1, r * 0.42), r, 0, 0, 6.2832); ctx.stroke();
+    /* 社区名 + 节点数 */
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = "600 11px " + FONT.sans;
+    const label = communityLabel(g);
+    const tw = ctx.measureText(label).width + 12;
+    if (tryLabel(x - tw / 2, y - r - 20, tw, 17)) {
+      ctx.fillStyle = hexA(g.color, 0.92);
+      ctx.fillText(label, x, y - r - 10);
+    }
+  }
+  /* 社区内/社区间的边 */
+  drawStructuralEdges(shown);
+  /* 节点：远 → 近，颜色 = 社区色 */
+  const order = shown.slice().sort((a, b) => b.depth - a.depth);
+  const heavy = shown.length > 2200;
+  const priSet = new Set();
+  if (heavy) {
+    /* 万级节点：先按颜色合批画 2px 方块（fillRect 比圆弧+贴图快一个数量级），
+       重点节点再单独走完整辉光。fillStyle 切换次数从 8k 降到 7。 */
+    const buckets = new Map();
+    for (const n of order) {
+      if (S.sel === n.id || S.hover === n.id || isPriorityNode(n)) { priSet.add(n.id); continue; }
+      const g = D.commGroups[n.comm];
+      const col = g ? g.color : typeColor(n.type);
+      let b = buckets.get(col);
+      if (!b) buckets.set(col, (b = []));
+      b.push(n.sx, n.sy);
+    }
+    ctx.globalAlpha = 0.72;
+    for (const [col, pts] of buckets) {
+      ctx.fillStyle = col;
+      for (let i = 0; i < pts.length; i += 2) ctx.fillRect(pts[i] - 1, pts[i + 1] - 1, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+  for (const n of order) {
+    if (heavy && !priSet.has(n.id)) continue;
+    const g = D.commGroups[n.comm];
+    const col = g ? g.color : typeColor(n.type);
+    const hovered = S.hover === n.id;
+    const r = Math.max(0.7, (TYPE_SIZE[n.type] || 3.2) * n.scale * (hovered ? 1.7 : 1));
+    const fog = 1 - clamp((n.depth - 120) / (CAM.dist + 900 - 120), 0, 1);
+    ctx.globalAlpha = Math.min(1, 0.3 + fog * 0.8);
+    ctx.drawImage(spriteFor(col), n.sx - r * 3.2, n.sy - r * 3.2, r * 6.4, r * 6.4);
+    ctx.globalAlpha = Math.min(1, 0.5 + fog * 0.6);
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(n.sx, n.sy, Math.max(0.6, r * 0.55), 0, 6.2832); ctx.fill();    if (S.sel === n.id) {
+      ctx.globalAlpha = 0.6 + 0.4 * Math.sin(performance.now() * 0.004);
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(n.sx, n.sy, r * 1.9, 0, 6.2832); ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  /* 标签：文件级节点 + 悬停/选中/搜索命中 */
+  const labelList = shown.slice()
+    .filter(n => (n.type === "file" || n.type === "document" || n.type === "service" || n.type === "config") ||
+      S.sel === n.id || S.hover === n.id)
+    .sort((a, b) => a.depth - b.depth);
+  ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    const labelCap = shown.length > 2500 ? 120 : shown.length > 800 ? 220 : 400;
+  let lb = 0;
+  for (const n of labelList) {
+    if (lb >= labelCap) break;
+
+    const pri = S.sel === n.id || S.hover === n.id || isPriorityNode(n);
+    const fs = clamp(10.5 * n.scale * 1.3, 9, 13.5);
+    ctx.font = (pri ? "600 " : "400") + " " + fs.toFixed(1) + "px " + FONT.sans;
+    const label = truncate(n.name || n.id, 26);
+    const tw = ctx.measureText(label).width;
+    if (!pri && !tryLabel(n.sx + 8, n.sy - fs * 0.62, tw + 4, fs * 1.2)) continue;
+    if (pri) { ctx.fillStyle = "rgba(6,6,6,.7)"; ctx.fillRect(n.sx + 5, n.sy - fs * 0.62, tw + 6, fs * 1.24); }
+    ctx.fillStyle = pri ? "#fff" : cssv("--text2");
+    ctx.fillText(label, n.sx + 8, n.sy);
+  }
+  ctx.globalAlpha = 1;
+}
+function communityLabel(g) {
+  const name = D.commMode === "layer" && D.layers.find(l => l.id === g.name)
+    ? D.layers.find(l => l.id === g.name).name
+    : t("community") + " " + String(g.id + 1).padStart(2, "0");
+  return name + " · " + g.nodeIds.length;
+}/* 社区图的边：同样合批（逐条 stroke 在万级边上就是卡顿元凶） */
+function drawStructuralEdges(shown) {
+  const ids = new Set(shown.map(n => n.id));
+  const normal = [], strong = [];
+  for (const e of D.edges) {
+    if (!ids.has(e.source) || !ids.has(e.target)) continue;
+    const a = D.byId.get(e.source), b = D.byId.get(e.target);
+    if (!Number.isFinite(a.sx) || !Number.isFinite(b.sx)) continue;
+    const isStrong = S.sel && (e.source === S.sel || e.target === S.sel);
+    (isStrong ? strong : normal).push(a.sx, a.sy, b.sx, b.sy);
+  }
+  const strokeBatch = (pts, color, width) => {
+    if (!pts.length) return;
+    ctx.globalAlpha = 1; ctx.strokeStyle = color; ctx.lineWidth = width;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i += 4) { ctx.moveTo(pts[i], pts[i + 1]); ctx.lineTo(pts[i + 2], pts[i + 3]); }
+    ctx.stroke();
+  };
+  strokeBatch(normal, "rgba(212,165,116,.07)", 0.7);
+  strokeBatch(strong, "rgba(212,165,116,.5)", 1.5);
+}function hexA(hex, a) {
+  const h = String(hex).replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map(c => c + c).join("") : h, 16);
+  return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+}
+function drawTooltip(n) {
+  const inD = (D.byNode.get(n.id) || []).filter(c => c.dir === "in").length;
+  const outD = (D.byNode.get(n.id) || []).filter(c => c.dir === "out").length;
+  const lines = [
+    [typeLabel(n.type) || n.type, typeColor(n.type)],
+    [truncate(n.summary || "", 96), cssv("--text2")],
+    ["in " + inD + "  out " + outD + "  total " + (inD + outD), cssv("--muted")],
+  ].filter(l => l[0]);
+  ctx.font = "11.5px " + FONT.sans;
+  let wmax = 0;
+  for (const l of lines) wmax = Math.max(wmax, ctx.measureText(l[0]).width);
+  const pad = 9, lh = 16, W2 = Math.min(320, wmax + pad * 2), H2 = lines.length * lh + pad * 2 - 4;
+  let x = HOVER_POS.x + 16, y = HOVER_POS.y + 16;
+  if (x + W2 > W - 10) x = HOVER_POS.x - W2 - 12;
+  if (y + H2 > H - 10) y = HOVER_POS.y - H2 - 12;
+  ctx.fillStyle = "rgba(20,20,20,.95)";
+  roundRect(x, y, W2, H2, 8); ctx.fill();
+  ctx.strokeStyle = "rgba(212,165,116,.25)"; ctx.lineWidth = 1; ctx.stroke();
+  ctx.textAlign = "left"; ctx.textBaseline = "top";
+  let cy = y + pad - 1;
+  for (const [text, col] of lines) {
+    ctx.font = (text === lines[0][0] ? "600 10px " : "11.5px ") + FONT.sans;
+    ctx.fillStyle = col;
+    ctx.fillText(text, x + pad, cy);
+    cy += lh;
+  }
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/* ── §C4 领域视图（2D 卡片流，唯一 2D 视图） ─────────────────────── */
+function domainModel() {
+  const src = DOMAINS && Array.isArray(DOMAINS.domains) && DOMAINS.domains.length
+    ? DOMAINS.domains.map((d, i) => ({
+        id: d.id || "domain-" + i, name: d.name || d.id || ("Domain " + (i + 1)),
+        description: d.description || "", color: COMMUNITY_HUES[i % COMMUNITY_HUES.length],
+        steps: (d.steps || []).map((s, j) => ({
+          id: s.nodeId || s.id || "", title: s.title || s.name || ("Step " + (j + 1)),
+          description: s.description || "", line: s.line || null,
+        })),
+        entities: d.entities || [], flowCount: (d.flows || d.steps || []).length,
+      }))
+    : D.layers.map((l, i) => {
+        const nodes = (l.nodeIds || []).map(id => D.byId.get(id)).filter(Boolean);
+        const files = nodes.filter(n => n.type === "file");
+        const steps = (files.length ? files : nodes).slice(0, 7).map(n => ({
+          id: n.id, title: n.name, description: n.summary || "", line: null,
+        }));
+        return { id: l.id, name: l.name, description: l.description || "", color: COMMUNITY_HUES[i % COMMUNITY_HUES.length],
+          steps, entities: [], flowCount: steps.length };
+      });
+  const TOP = 96, PADL = 96, PADR = 28, PITCH = 236;
+  const avail = Math.max(360, W - PADR - PADL);
+  const per = Math.max(1, Math.floor((avail + 40) / PITCH));
+  const rowW = per * PITCH - 40;
+  const groups = [];
+  let y = TOP, scroll = S.domainScroll || 0;
+  for (const d of src) {
+    const rows = Math.ceil(Math.max(1, d.steps.length) / per);
+    const h = Math.max(96, rows * 62 + 18);
+    groups.push({ d, x: PADL, y: y - scroll, w: rowW + 78, h, per });
+    y += h + 24;
+  }
+  S.domainHeight = y;
+  return { groups, top: TOP };
+}
+/* 领域图：每层一条泳道，泳道内是该层的模块卡片，卡片之间的连线 = 模块间调用。
+   卡片可拖动（S.modOff 持久化偏移），双击打开源码，单击进入路径追踪。 */
+function drawDomain() {
+  const L = domainLayout();
+  if (!L.cards.size && !L.groups.size) { drawCenterText(t("domainEmpty")); return; }
+  const trace = TRACE;
+  const zoom = S.domainZoom || 1;
+  const px = S.domainPanX || 0, py = S.domainPanY || 0;
+  const wx0 = -px / zoom, wy0 = -py / zoom;
+  const wx1 = (W - px) / zoom, wy1 = (H - py) / zoom;
+  const vis = (x, y, w, h) => x + w > wx0 - 60 && x < wx1 + 60 && y + h > wy0 - 60 && y < wy1 + 60;
+  ctx.save();
+  ctx.translate(px, py); ctx.scale(zoom, zoom);
+  ctx.textAlign = "left"; ctx.textBaseline = "middle";
+
+  /* 1) 层泳道 + 层头（点层头收起整层） */
+  for (const b of L.bands) {
+    if (!vis(b.x, b.y, b.w, b.h)) continue;
+    ctx.fillStyle = hexA(b.color, 0.04);
+    roundRect(b.x, b.y, b.w, b.h, 10); ctx.fill();
+    ctx.strokeStyle = hexA(b.color, 0.14); ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = hexA(b.color, 0.14);
+    roundRect(b.x, b.y, b.w, BAND_HEAD, 10); ctx.fill();
+    ctx.fillStyle = b.color; ctx.font = "600 13px " + FONT.heading;
+    const caret = b.collapsed ? "▸" : "▾";
+    ctx.fillText(caret + " " + truncate(b.name, 40), b.x + 12, b.y + 16);
+    ctx.fillStyle = cssv("--muted"); ctx.font = "10px " + FONT.sans;
+    ctx.fillText(b.count + " " + t("moduleCount") + (b.calls ? " · " + b.calls + " " + t("moduleInvoke") : " · " + t("noCall")),
+      b.x + 30, b.y + 28);
+  }
+
+  /* 2) 连线（画在盒子下面）：聚合到折叠框，或文件到文件 */
+  const anchorOf = (rect, tx, ty) => {
+    const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
+    const dx = tx - cx, dy = ty - cy;
+    if (!dx && !dy) return { x: cx, y: cy };
+    const sx = dx ? (rect.w / 2) / Math.abs(dx) : Infinity;
+    const sy = dy ? (rect.h / 2) / Math.abs(dy) : Infinity;
+    const s = Math.min(sx, sy);
+    return { x: cx + dx * s, y: cy + dy * s };
+  };
+  for (const e of L.edges) {
+    const A = L.cards.get(e.a) || L.groups.get(e.a), B = L.cards.get(e.b) || L.groups.get(e.b);
+    if (!A || !B) continue;
+    if (!vis(Math.min(A.x, B.x), Math.min(A.y, B.y),
+      Math.max(A.x + A.w, B.x + B.w) - Math.min(A.x, B.x),
+      Math.max(A.y + A.h, B.y + B.h) - Math.min(A.y, B.y))) continue;
+    const ac = { x: A.x + A.w / 2, y: A.y + A.h / 2 }, bc = { x: B.x + B.w / 2, y: B.y + B.h / 2 };
+    const p1 = anchorOf(A, bc.x, bc.y), p2 = anchorOf(B, ac.x, ac.y);
+    const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+    const dx = p2.x - p1.x, dy = p2.y - p1.y, len = Math.hypot(dx, dy) || 1;
+    const bow = Math.min(70, len * 0.16);
+    const c1x = p1.x + dx * 0.28 - (dy / len) * bow;
+    const c1y = p1.y + dy * 0.28 + (dx / len) * bow;
+    const c2x = p1.x + dx * 0.72 - (dy / len) * bow;
+    const c2y = p1.y + dy * 0.72 + (dx / len) * bow;
+    void mx; void my;
+    const hotId = S.hover || S.sel;
+    const connected = hotId && (e.a === hotId || e.b === hotId || e.a === "g:" + hotId || e.b === "g:" + hotId);
+    const onTrace = trace && (e.kind === "file"
+      ? trace.has(e.a) && trace.has(e.b)
+      : [...L.groups.get(e.a)?.ids || [], ...L.groups.get(e.b)?.ids || []].some(id => trace.has(id)));
+    const w = clamp(0.7 + Math.log2(e.w + 1) * (e.kind === "group" ? 0.55 : 0.4), 0.7, 2.6);
+    ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.bezierCurveTo(c1x, c1y, c2x, c2y, p2.x, p2.y);
+    if (onTrace || connected) {
+      ctx.strokeStyle = onTrace ? "rgba(246,212,138,.9)" : "rgba(229,185,129,.65)";
+      ctx.lineWidth = w + (connected ? 0.9 : 0.4);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.strokeStyle = hexA(LAYER_COLOR(A.layer), 0.95);
+      ctx.lineWidth = w;
+      ctx.globalAlpha = e.kind === "group" ? 0.34 : 0.2 + Math.min(0.4, e.w * 0.08);
+    }
+    ctx.stroke();
+    const ang = Math.atan2(p2.y - c2y, p2.x - c2x), ar = 4 + w;
+    ctx.beginPath();
+    ctx.moveTo(p2.x, p2.y);
+    ctx.lineTo(p2.x - Math.cos(ang - 0.42) * ar, p2.y - Math.sin(ang - 0.42) * ar);
+    ctx.lineTo(p2.x - Math.cos(ang + 0.42) * ar, p2.y - Math.sin(ang + 0.42) * ar);
+    ctx.closePath(); ctx.fillStyle = ctx.strokeStyle; ctx.fill();
+    if (connected && e.w >= 2) {
+      ctx.globalAlpha = 0.95; ctx.textAlign = "center";
+      ctx.font = "9.5px " + FONT.sans; ctx.fillStyle = cssv("--accent-bright");
+      ctx.fillText("×" + e.w, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2 - 6);
+      ctx.textAlign = "left";
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* 3) 文件夹框：折叠 = 一个模块框；展开 = 标题条 + 子文件 */
+  for (const g of L.groups.values()) {
+    if (!vis(g.x, g.y, g.w, g.h)) continue;
+    const isHover = S.hover === g.key;
+    const info = trace && g.ids.some(id => trace.has(id));
+    ctx.fillStyle = g.collapsed ? (isHover ? "rgba(38,38,40,.97)" : "rgba(24,24,25,.95)")
+      : hexA(g.color, 0.035);
+    roundRect(g.x, g.y, g.w, g.h, 9); ctx.fill();
+    ctx.strokeStyle = g.collapsed ? hexA(g.color, 0.42) : hexA(g.color, 0.22);
+    ctx.lineWidth = g.collapsed ? 1.2 : 1;
+    if (info) { ctx.strokeStyle = "#f6d48a"; ctx.lineWidth = 1.8; }
+    ctx.stroke();
+    /* 标题条 */
+    ctx.fillStyle = hexA(g.color, g.collapsed ? 0.14 : 0.1);
+    roundRect(g.x, g.y, g.w, g.collapsed ? g.h : GROUP_HEAD + GROUP_PAD, 9); ctx.fill();
+    ctx.fillStyle = g.color;
+    ctx.font = "600 11px " + FONT.sans;
+    const caret = g.collapsed ? "▸" : "▾";
+    ctx.fillText(caret + " " + fitText(g.name, g.w - 148), g.x + 9, g.y + (g.collapsed ? 15 : GROUP_HEAD / 2 + 2));
+    /* 抓手：整个框可拖，标题条右侧给个可拖标记 */
+    ctx.fillStyle = hexA(g.color, 0.45); ctx.font = "10px " + FONT.sans;
+    ctx.fillText("⠿", g.x + g.w - 66, g.y + (g.collapsed ? 15 : GROUP_HEAD / 2 + 2));
+    ctx.fillStyle = cssv("--muted"); ctx.font = "9.5px " + FONT.sans;
+    ctx.textAlign = "right";
+    ctx.fillText(g.count + " " + t("files") + (g.calls ? " · " + g.calls + " " + t("moduleInvoke") : ""),
+      g.x + g.w - 9, g.y + (g.collapsed ? 15 : GROUP_HEAD / 2 + 2));
+    ctx.textAlign = "left";
+    if (g.collapsed) {
+      ctx.fillStyle = cssv("--border2"); ctx.font = "9.5px " + FONT.sans;
+      ctx.fillText(t("clickToExpand"), g.x + 9, g.y + 31);
+    }
+  }
+
+  /* 4) 文件卡片（只画展开组里的） */
+  for (const c of L.cards.values()) {
+    if (!vis(c.x, c.y, c.w, c.h)) continue;
+    const isSel = S.sel === c.id, isHover = S.hover === c.id;
+    const info = trace ? trace.get(c.id) : null;
+    const col = LAYER_COLOR(c.layer);
+    ctx.fillStyle = isSel ? hexA(col, 0.24) : isHover ? "rgba(42,42,44,.97)" : "rgba(23,23,24,.96)";
+    roundRect(c.x, c.y, c.w, c.h, 7); ctx.fill();
+    let bw = 1, bc = isSel ? col : hexA(col, 0.34);
+    if (info) {
+      bc = info.dir === "up" ? "#ffb861" : info.dir === "down" ? "#6cc4ff" : info.dir === "chain" ? "#f6d48a" : "#ffffff";
+      bw = 1.8;
+    }
+    ctx.strokeStyle = bc; ctx.lineWidth = bw; ctx.stroke();
+    ctx.fillStyle = col;
+    roundRect(c.x + 1.5, c.y + 8, 2.5, c.h - 16, 1.2); ctx.fill();
+    ctx.fillStyle = isSel ? cssv("--accent-bright") : cssv("--text");
+    ctx.font = "500 11px " + FONT.sans;
+    ctx.fillText(fitText(c.n.name || c.id, c.w - 52), c.x + 10, c.y + 13);
+    ctx.fillStyle = cssv("--muted"); ctx.font = "9px " + FONT.sans;
+    ctx.fillText(fitText(c.n.filePath || (typeLabel(c.n.type) || ""), c.w - 50), c.x + 10, c.y + 27);
+    const conn = (D.byNode.get(c.id) || []).filter(x => x.e.type !== "contains");
+    let inN = 0, outN = 0;
+    for (const x of conn) { if (x.dir === "in") inN++; else outN++; }
+    ctx.textAlign = "right";
+    ctx.fillStyle = inN + outN ? cssv("--text2") : cssv("--border2");
+    ctx.fillText("←" + inN + " →" + outN, c.x + c.w - 8, c.y + 27);
+    ctx.textAlign = "left";
+  }
+  ctx.restore();
+
+  /* 5) 缩放徽标（屏幕坐标，不随内容缩放） */
+  ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  ctx.fillStyle = cssv("--muted"); ctx.font = "10.5px " + FONT.sans;
+  ctx.fillText(t("domainZoom") + " " + Math.round(zoom * 100) + "%", 14, H - 14);
+}
+
+/* 路径追踪集合（traceState 的结果，每帧算一次） */
+/* 路径追踪集合：上游（琥珀）/ 下游（青）/ 当前链（金），供三种视图共用 */
+/* 按像素宽度截断（画布上没有 CSS ellipsis） */
+function fitText(s, maxW) {
+  s = String(s || "");
+  if (ctx.measureText(s).width <= maxW) return s;
+  let lo = 0, hi = s.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(s.slice(0, mid) + "…").width <= maxW) lo = mid; else hi = mid - 1;
+  }
+  return s.slice(0, Math.max(1, lo)) + "…";
+}
+function traceState() {
+  const tr = S.trace;
+  if (!tr || !tr.id) return null;
+  /* 领域图按「模块」追踪：先把节点归到所属模块，再在模块图上展开 */
+  const domain = S.view === "domain";
+  const start = domain ? (moduleIdOf(D.byId.get(tr.id), moduleIndex()) || tr.id) : tr.id;
+  const map = new Map([[start, { dir: "self", d: 0 }]]);
+  const up = domain ? moduleGraph().rev : traceAdj().up;
+  const down = domain ? moduleGraph().out : traceAdj().down;
+  const walk = (adj, dir, hops) => {
+    let frontier = [start];
+    for (let h = 1; h <= hops; h++) {
+      const next = [];
+      for (const cur of frontier) for (const raw of adj.get(cur) || []) {
+        const nid = typeof raw === "object" ? raw.id : raw;
+        if (!nid || map.has(nid)) continue;
+        map.set(nid, { dir, d: h }); next.push(nid);
+      }
+      frontier = next;
+      if (!frontier.length) break;
+    }
+  };
+  walk(up, "up", Math.max(0, tr.up == null ? 2 : tr.up));
+  walk(down, "down", Math.max(0, tr.down == null ? 2 : tr.down));
+  if (Array.isArray(tr.chainIds)) for (const id of tr.chainIds) map.set(id, { dir: "chain", d: 0 });
+  return map;
+}
