@@ -13,10 +13,15 @@ jobs:
   test:
     name: Python ${{ matrix.python }} · ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      # Windows runner 默认 stdout 是 cp1252；脚本输出中文会 UnicodeEncodeError。
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # ubuntu-latest（26.04）的 prebuilt 清单里没有 3.9；固定 22.04 保证 3.9/3.12 都能装。
+        os: [ubuntu-22.04, windows-latest]
         python: ["3.9", "3.12"]
     defaults:
       run:
@@ -44,6 +49,15 @@ jobs:
       - name: Viewer template is in sync with parts
         run: python scripts/build_viewer.py --check
 
+      - name: Windows console encoding regression (cp1252)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # 模拟非 UTF-8 控制台：脚本必须能输出中文而不抛 UnicodeEncodeError
+          $env:PYTHONIOENCODING = "cp1252"
+          python scripts/build_viewer.py --check
+          python scripts/ua.py --version
+
       - name: Pipeline tests
         run: python tests/test_pipeline.py
 
@@ -52,11 +66,9 @@ jobs:
 
   docs:
     name: Docs link check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Check relative links in Markdown
-        run: python scripts/check_links.py
+        # 用系统 Python 跑纯标准库脚本，不依赖 setup-python 的版本清单
+        run: python3 scripts/check_links.py

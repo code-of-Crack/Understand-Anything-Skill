@@ -23,6 +23,23 @@ FIXTURE = TESTS_DIR / "fixtures" / "demo"
 sys.path.insert(0, str(SKILL_DIR / "scripts"))
 
 
+def stdlib_module_names() -> set[str]:
+    """返回标准库顶层模块名，Python 3.9 没有 sys.stdlib_module_names，需要回退。
+
+    回退方式：扫 sysconfig 的标准库目录（pkgutil 只列顶层的 .py / 包），
+    site-packages 没有 __init__.py，不会被列进来，因此第三方依赖仍会被抓到。
+    """
+    names = set(getattr(sys, "stdlib_module_names", ()))
+    if names:
+        return names | set(sys.builtin_module_names)
+    import pkgutil
+    import sysconfig
+
+    names = set(sys.builtin_module_names)
+    names.update(mod.name for mod in pkgutil.iter_modules([sysconfig.get_paths()["stdlib"]]))
+    return names
+
+
 def run(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(SCRIPT), *args],
@@ -257,7 +274,7 @@ class PipelineTest(unittest.TestCase):
                 imported.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 imported.add(node.module.split(".")[0])
-        allowed = set(sys.stdlib_module_names) | {"ua"}
+        allowed = stdlib_module_names() | {"ua"}
         self.assertEqual(imported - allowed, set(), "ua.py 引入了非标准库依赖")
 
     # ------------------------------------------------------------------

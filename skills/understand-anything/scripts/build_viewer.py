@@ -13,6 +13,14 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+# Windows 控制台不一定是 UTF-8（CI 上是 cp1252），中文提示会 UnicodeEncodeError。
+# 统一按 UTF-8 输出；不支持 reconfigure 的环境保持原样。
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except (AttributeError, ValueError):
+    pass
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "assets" / "viewer.src"
 OUT = ROOT / "assets" / "viewer.html"

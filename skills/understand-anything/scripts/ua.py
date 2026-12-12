@@ -9,7 +9,7 @@
     render <root>     生成单文件 HTML 查看器
 
 设计约束：
-    - 零第三方依赖（仅 Python 3.10+ 标准库），离线可跑
+    - 零第三方依赖（仅 Python 3.9+ 标准库），离线可跑
     - 结构层（imports / contains / 符号）完全确定性，同输入同输出
     - 语义层（summary / tags / layer / tour）由调用方 agent 写入 semantic.json
 """
@@ -24,6 +24,14 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+# Windows 控制台不一定是 UTF-8（CI 上是 cp1252），中文输出会 UnicodeEncodeError。
+# 统一按 UTF-8 输出；不支持 reconfigure 的环境保持原样。
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except (AttributeError, ValueError):
+    pass
 
 VERSION = "4.0.0"
 GRAPH_VERSION = "1.0.0"
